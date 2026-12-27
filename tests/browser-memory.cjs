@@ -39,6 +39,7 @@ module.exports = async function testMemory(context, url) {
     await waitForText(hits, text);
   };
   await p.goto(url.href);
+  await click("详情");
   await click("知行记忆");
   await query("周六");
   await hits.locator('[data-id="2"][data-act="mem-past"]').click();
@@ -123,6 +124,7 @@ module.exports = async function testMemory(context, url) {
   await click("指导今天");
   await waitForText(hits, "没有匹配");
   await p.reload();
+  await click("详情");
   await click("知行记忆");
   await waitForText(hits, "重新安排水上活动");
   assert.doesNotMatch(await hits.innerText(), /哑光/);

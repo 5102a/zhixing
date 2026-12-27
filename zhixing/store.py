@@ -5,12 +5,13 @@ import json
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-from . import memory
+from . import dialogue, memory
 from .model import LABELS, RECORDS, SHAREABLE, example, snapshot
 from .validation import Conflict, Invalid, require, value
 from .worker import CAPABILITIES
@@ -181,7 +182,10 @@ def transition(events, state, d):
 
 
 class Store:
-    def __init__(self, path):
+    def __init__(self, path, client=None, ranker=None):
+        self.client = client
+        self.ranker = ranker
+        self.chat_lock = threading.Lock()
         self.path = path
         with self.transaction() as db:
             db.execute(
@@ -239,6 +243,8 @@ class Store:
                 labels=LABELS,
                 modes=CAPABILITIES,
                 shareable=SHAREABLE,
+                points=dialogue.digest(events),
+                mode=self.client.mode() if self.client else "local",
                 excluded=sorted(memory.exclusions(events)),
                 reminders=memory.reminders(
                     events, item, lambda ref: self.history(db, ref)
@@ -246,8 +252,57 @@ class Store:
                 **snapshot(events),
             )
 
+    def converse(self, d):
+        item = value(d, "item", 36)
+        value(d, "text", 1200)
+        rev = d.get("rev")
+        require(type(rev) is int and rev >= 0)
+        if not rev:
+            try:
+                require(str(uuid.UUID(item)) == item)
+            except ValueError as exc:
+                raise Invalid("无法新建，请重试。") from exc
+
+        def verify(db):
+            version = (
+                db.execute(
+                    "SELECT MAX(seq) FROM events WHERE item=?", (item,)
+                ).fetchone()[0]
+                or 0
+            )
+            if version != rev:
+                raise Conflict("其他窗口刚更新了这件事。请看一下最新内容，再发送。")
+
+        # Serialize retries, but never hold a database write lock during inference.
+        with self.chat_lock:
+            with self.transaction(False) as db:
+                verify(db)
+                events = self.history(db, item) if rev else []
+            e = dialogue.respond_with_model(
+                d["text"],
+                events,
+                self.ranker,
+                self.client if d.get("online") is True else None,
+            )
+            with self.transaction() as db:
+                verify(db)
+                if not rev:
+                    title = (
+                        d["text"].strip().splitlines()[0].strip("。！")[:22] or "新事项"
+                    )
+                    db.execute(
+                        "INSERT INTO items VALUES(?,?,0,?)", (item, title, time.time())
+                    )
+                self.append(db, item, rev + 1, e)
+        return item
+
     def command(self, d):
         require(isinstance(d, dict))
+        if d.get("action") == "say":
+            return self.converse(d)
+        if d.get("action") == "mode":
+            require(self.client is not None, "此版本只在本机使用。")
+            return self.client.enable(d.get("enabled"))
         read_only = d.get("action") in ("recall", "past", "later", "handoff")
         with self.transaction(not read_only) as db:
             if d.get("action") == "create":

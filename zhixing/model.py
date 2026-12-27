@@ -3,6 +3,7 @@
 import time
 
 LABELS = {
+    "turn": "对话",
     "goal": "初衷",
     "decision": "阶段决定",
     "fact": "用户陈述",
@@ -41,6 +42,7 @@ def snapshot(events, now=None):
         ),
         False,
     )
+    previous = next((e for e in reversed(events) if e["kind"] != "turn"), last)
     grant = last if last["kind"] == "grant" else None
     expired = bool(grant and grant["until"] <= (time.time() if now is None else now))
     return {
@@ -48,7 +50,7 @@ def snapshot(events, now=None):
         "paused": paused,
         "expired": expired,
         "grant": grant if not expired and not paused else None,
-        "review": last if last["kind"] == "result" else None,
+        "review": previous if previous["kind"] == "result" else None,
         "active": [e["id"] for e in current if e["kind"] in (*RECORDS, "confirm")],
         "pending": [
             e["id"] for e in current if e["kind"] == "feedback" and e["suggestion"]

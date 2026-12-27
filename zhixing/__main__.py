@@ -3,15 +3,20 @@
 import argparse
 import json
 import os
+import shutil
 import sqlite3
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .language import AppleRanker
 from .store import Conflict, Invalid, Store, encode
+from .subscription import Subscription
 
 STATIC = Path(__file__).with_name("static")
 ASSETS = {
+    "/chat.js": ("chat.js", "text/javascript"),
+    "/chat.css": ("chat.css", "text/css"),
     "/": ("index.html", "text/html"),
     "/memory.js": ("memory.js", "text/javascript"),
     "/memory.css": ("memory.css", "text/css"),
@@ -84,9 +89,9 @@ class Handler(BaseHTTPRequestHandler):
     do_POST = do_GET
 
 
-def server(db, port):
+def server(db, port, client=None):
     http = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    http.store = Store(db)
+    http.store = Store(db, client, AppleRanker())
     return http
 
 
@@ -96,9 +101,14 @@ if __name__ == "__main__":
     parser.add_argument(
         "--data", type=Path, default=Path.home() / ".local/share/zhixing"
     )
+    parser.add_argument(
+        "--codex", action="store_true", help="允许本机通过官方 ChatGPT 订阅使用文字对话"
+    )
     args = parser.parse_args()
     os.umask(0o077)
     args.data.mkdir(parents=True, exist_ok=True)
-    with server(args.data / "items.sqlite3", args.port) as http:
+    cli = shutil.which("codex") if args.codex else None
+    client = Subscription(args.data, cli) if cli else None
+    with server(args.data / "items.sqlite3", args.port, client) as http:
         print(f"知行 · http://127.0.0.1:{http.server_port}/", flush=True)
         http.serve_forever()

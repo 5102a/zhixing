@@ -2,7 +2,7 @@
 const $ = (s) => document.querySelector(s);
 const modal = $("#modal");
 let data,
-  tab = "now",
+  tab = "chat",
   busy = false,
   noticeTimer,
   loading = 0;
@@ -92,9 +92,13 @@ async function load(id) {
   }
 }
 function render() {
+  if (tab === "chat") return chat.render();
+  renderDetails();
+}
+function renderDetails() {
   const d = data,
     current = item(),
-    goal = find("goal")[0];
+    goal = find("goal")[0] || data.events[0];
   document.title = current.title + " · 知行";
   $("#rail").innerHTML =
     `<div class="brand"><img src="/mark.svg" width="35" alt="">知行 <small>Zhixing</small></div>
@@ -111,7 +115,7 @@ function render() {
     <div class="foot">${btn("help", "使用指南", "help", "plain")}<div>${icon("screen", 16)} 数据仅存本机</div></div>`;
   $("#main").innerHTML = `<header>
     ${btn("menu", "事项列表", "menu", "mobile plain")}
-    <div class="crumb">我的事项 ${icon("right", 14)} <b>${esc(current.title)}</b></div>
+    ${btn("chat-back", "回对话", "", "text")}<div class="crumb">我的事项 ${icon("right", 14)} <b>${esc(current.title)}</b></div>
     ${btn(d.paused ? "resume" : "pause", d.paused ? "恢复事项" : "暂停事项", d.paused ? "play" : "pause", "plain")}
     ${btn("handoff", "交接", "share", "border")}</header>
     <div class="content ${tab === "memory" ? "remembering" : ""}">
@@ -361,6 +365,9 @@ function detail(e) {
   let body =
     `<p class="muted">${time(e.at)} · ${esc(e.source || (e.kind === "guess" ? "用户记录的推测" : e.kind === "grant" ? "用户授权" : e.kind === "fact" ? "用户陈述 · 未作外部核实" : "用户记录"))}</p>` +
     info("内容", e.text) +
+    (e.utterance && e.utterance !== e.text
+      ? info("当时原话", e.utterance)
+      : "") +
     (e.reason ? info("背景与依据", e.reason) : "") +
     (e.scope ? info("适用范围", e.scope) : "") +
     (e.suggestion ? info("学习建议", e.suggestion) : "") +
@@ -496,6 +503,8 @@ async function submit(command) {
   }
 }
 function act(action, id) {
+  if (chat.handle(action, id)) return;
+  if (action === "close") return modal.close();
   if (busy) return;
   if (action.startsWith("mem-")) return memoryUI.act(action, id);
   const e = ev(Number(id));
@@ -511,9 +520,10 @@ function act(action, id) {
     case "menu":
       return document.body.classList.toggle("showrail");
     case "switch":
+      chat.reset();
       memoryUI.reset();
       document.body.classList.remove("showrail");
-      tab = "now";
+      if (tab !== "chat") tab = "now";
       window.scrollTo(0, 0);
       return load(id);
     case "tab":
@@ -677,6 +687,6 @@ setInterval(() => {
     load(data.item);
 }, 3000);
 window.addEventListener("focus", () => {
-  if (data && !modal.open && !busy) load(data.item);
+  if (data && !modal.open && !busy && !$("#chatinput")?.value) load(data.item);
 });
 load(localStorage.getItem("current") || "demo");

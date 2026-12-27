@@ -34,6 +34,11 @@ async function run() {
   const context = await browser.newContext({
     viewport: { width: 1366, height: 900 },
   });
+  if (process.argv.includes("--chat"))
+    return require("./browser-chat.cjs")(context, url, dir, async () => {
+      await stop();
+      await start(url.port);
+    });
   if (process.argv.includes("--memory"))
     return require("./browser-memory.cjs")(context, url);
   const p = await context.newPage(),
@@ -51,6 +56,7 @@ async function run() {
     assert.ok(await p.evaluate(() => document.body.scrollWidth <= innerWidth));
   };
   await p.goto(url.href);
+  await click("详情");
   await visible("h1");
   assert.equal(await text("h1"), "周末读书会");
   for (const w of [320, 390, 768, 982, 1120, 1440]) await layout(w, 850);
@@ -89,6 +95,7 @@ async function run() {
   const late = await context.newPage();
   late.setDefaultTimeout(3500);
   await late.goto(url.href);
+  await late.getByRole("button", { name: "详情", exact: true }).click();
   await late.locator('[data-act="run"]').waitFor();
   await click("撤回授权");
   await visible('[data-act="delegate"]');
@@ -125,6 +132,7 @@ async function run() {
   await stop();
   await start(url.port);
   await p.reload();
+  await click("详情");
   await click("打开成果");
   assert.equal(await text("pre"), "#3 · 北面临时关闭");
   await click("关闭");
