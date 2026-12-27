@@ -763,6 +763,24 @@ class Answer:
                     self.compare(q, other, d, anchors, alternate=True)
                     break
 
+    def explain(self, selected, q):
+        n, when, reason, refs = self.last = selected
+        self.add(
+            "reason",
+            reason or None,
+            f"{label(when)}你选了{n}。"
+            + (f"当时你说「{reason}」。" if reason else "当时没有写明理由。"),
+            refs,
+            n,
+            when,
+        )
+        if (
+            when
+            and any(r.name == n and r.id < refs[0]["id"] for r in self.rules)
+            and any(v[0] == when and v[3]["id"] <= refs[0]["id"] for v in self.values)
+        ):
+            self.compare(q, n, when, refs, refs[0]["id"], True)
+
     def personal(self, q, name, d):
         selected = [
             c
@@ -797,24 +815,7 @@ class Answer:
                     d,
                 )
                 return True
-            n, when, reason, refs = self.last = selected[0]
-            self.add(
-                "reason",
-                reason or None,
-                f"{label(when)}你选了{n}。"
-                + (f"当时你说「{reason}」。" if reason else "当时没有写明理由。"),
-                refs,
-                n,
-                when,
-            )
-            if (
-                when
-                and any(r.name == n and r.id < refs[0]["id"] for r in self.rules)
-                and any(
-                    v[0] == when and v[3]["id"] <= refs[0]["id"] for v in self.values
-                )
-            ):
-                self.compare(q, n, when, refs, refs[0]["id"], True)
+            self.explain(selected[0], q)
             return True
         if "补充" in q and self.last:
             n, when, _, refs = self.last

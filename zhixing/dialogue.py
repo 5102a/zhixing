@@ -7,10 +7,12 @@ change decisions, and nothing in this module can approve or dispatch a job.
 import re
 
 from . import evidence as grounding
-from . import revisit
+from . import intent, interpret, revisit
 from .language import nearest
+from .mandate import PROGRESS, STATUS
 from .memory import exclusions, match, normalize, project
 from .model import snapshot
+from .sources import PROPOSAL
 from .subscription import PRIVATE, Unavailable
 
 LOCAL_ONLY = re.compile(
@@ -106,11 +108,84 @@ def targets(text, choices):
     return [e for e, n in zip(choices, scores) if n == best]
 
 
+def explicit_change(text, choices):
+    """A change needs a direct request and a literal subject, even on a model hit."""
+    change = re.search(CHANGE, text)
+    if not change:
+        return True
+    before = re.sub(r"\s+", "", text[: change.start()])
+    # Strip only affirmative request words. Do not discard an arbitrary lead-in
+    # before 把, which could contain a negation or describe somebody else's wish.
+    subject = re.sub(
+        r"^(?:请你|请|麻烦|替我|帮我|给我|我们|我|这一次|这次|本次|这回|现在|已经|正式|"
+        r"最终|最后|确定|确认|决定|就|直接|只|还是|而是|再|把|将|原来的|原定的|从|[，,：:])+",
+        "",
+        before,
+    )
+    if subject and not (
+        subject
+        in {
+            "日期",
+            "地点",
+            "时间",
+            "人数",
+            "预算",
+            "数量",
+            "时长",
+            "费用",
+            "安排",
+            "方案",
+            "全部",
+            "整个方案",
+        }
+        or any(subject in e["text"] for e in choices)
+    ):
+        return False
+    tail = text[change.end() :].strip(" ，,：:。！!")
+    if not tail or re.search(
+        "只是|仅供|备选|未定|再说|另说|不行|不合适|不一定|不同意|算了|怎样|怎么样|好不好|行不行",
+        tail,
+    ):
+        return False
+    # Date and time edits may include other explicit slots or leave them alone.
+    # Free text following a slot may also be a reservation, not a replacement.
+    if re.match(DAY + "|" + CLOCK, tail):
+        rest = re.sub("|".join(SLOTS), "", tail)
+        return not re.sub(r"[^，,、]*不变|照旧|还是|仍然|吧$|[，,、。；; ]", "", rest)
+    return True
+
+
+def check_redirect(raw, events, control, reviewing):
+    """An uncertain request can hold a job, never release or approve it."""
+    if not control.get("redirect") or control.get("awaitingScope"):
+        return control
+    text = raw.strip(" 。！？!")
+    parts = re.split("[，,。；;]", text, maxsplit=1)
+    if len(parts) == 2 and PROGRESS.fullmatch(parts[0]):
+        text = parts[1]
+    statement, _ = split_reason(text)
+    if not re.search(CHANGE, statement):
+        return control
+    # The approval path never waits for a provider or an embedding process.
+    reading = intent.classify(statement)
+    choices = [e for e in view(events) if e["kind"] == "decision"]
+    if reading.intent == "consider" or not explicit_change(statement, choices):
+        pause = grounding.hold(
+            raw, "原稿仍待你确认，先不改安排。" if reviewing else STATUS["frozen"]
+        )
+        if not reviewing:
+            pause["kind"] = "freeze"
+        return interpret.trace(pause, reading, "interpret")
+    return interpret.trace(control, reading, "literal")
+
+
 def revise(old, new):
     """Patch only identifiable slots. Never carry an old explanation forward."""
     change = re.search(CHANGE, new)
     if not change:
         return new
+    if PROPOSAL.search(new):
+        return None
     replacement = new[change.end() :].strip(" ，,：:")
     previous = old["text"].rstrip("。")
     if not replacement:
@@ -388,6 +463,12 @@ def respond(raw, events, ranker=None):
         and not re.search(CHANGE + "|" + SET, statement)
     ):
         return say("先不改现有安排。" if choices else "这还没定，先留作参考。")
+    if re.search(CHANGE, statement) and (
+        PROPOSAL.search(statement) or not explicit_change(statement, choices)
+    ):
+        return say(
+            "还不能确认这是你要做的修改，先不改原安排。", discussion=True, clarify=True
+        )
     if re.search(CHANGE, statement) and choices:
         selected = targets(statement, choices)
         if len(selected) == 1:
@@ -458,8 +539,50 @@ def slots(pattern, text):
     return {canonical(x) for x in re.findall(pattern, text)}
 
 
-def respond_with_model(raw, events, ranker=None, client=None):
+def respond_with_model(raw, events, ranker=None, client=None, decider=None):
     """Only literal user language may become a decision. Model output is data."""
+    # Run the intent model before choosing an evidence operation. Explicit
+    # controls, sensitive data and follow-up values don't need a remote call.
+    query = bool(
+        re.search(
+            ASK
+            + "|"
+            + RESUME
+            + "|啥|够不够|行不行|有没有|[不没呀]$|复盘|想知道|帮我看看|会不会|能不能|需不需要|要不要",
+            raw,
+        )
+    )
+    editing = bool(
+        re.search(CHANGE + "|更正|改选|改口|我是说|调整一下|不是.+[，,]是", raw)
+    )
+    if query and re.search(REASON + "|为啥|当时|当初", raw):
+        editing = False
+    if re.search(EXTERNAL, raw) or LOCAL_ONLY.search(raw):
+        query = editing = False
+    prediction = interpret.infer(
+        raw, events, decider, ranker, query=query, editing=editing
+    )
+    result = interpret.handled(raw, events, prediction, query=query, editing=editing)
+    role = "interpret" if result else "literal"
+    local_only = interpret.protected(events)
+    if not result:
+        if decider and (prediction or local_only or not interpret.shareable(raw)):
+            # A decision must never be retried through chat with history attached.
+            client = None
+        result = _respond(raw, events, ranker, client, current_only=bool(decider))
+    if (
+        result.get("claims")
+        and not local_only
+        and prediction
+        and result["kind"] == "turn"
+    ):
+        # An ordinary, source-backed read must not become a private import.
+        # Actual private events (including feedback and corrections) stay local.
+        result.pop("private", None)
+    return interpret.trace(result, prediction, role)
+
+
+def _respond(raw, events, ranker, client, *, current_only=False):
     private = any(e.get("private") for e in events)
     if events:
         result = revisit.respond(raw, events)
@@ -508,9 +631,11 @@ def respond_with_model(raw, events, ranker=None, client=None):
     visible = view(events)
     explicit = draft["refs"]
     selected = []
+    if current_only and explicit:
+        return local("evidence")
     if explicit:
         selected = [events[i - 1] for i in explicit if i not in exclusions(events)]
-    elif not greeting:
+    elif not greeting and not current_only:
         selected = [e for e in visible if e["kind"] in ("goal", "decision")][-3:]
     evidence = []
     for e in selected[:3]:

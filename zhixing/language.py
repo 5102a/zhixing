@@ -14,11 +14,18 @@ class Ranker(Protocol):
 
 class AppleRanker:
     def __call__(self, question, candidates):
+        return self._query(question, candidates, False)
+
+    def vectors(self, examples):
+        return self._query("", examples, True)
+
+    def _query(self, question, candidates, vectors):
         if sys.platform != "darwin":
             return []
         path = Path(__file__).with_name("Language.swift")
         request = {
             "question": question[:200],
+            "vectors": vectors,
             "evidence": [s[:280] for s in candidates],
         }
         # This fixed script runs via the local Swift toolchain, never a shell.

@@ -11,7 +11,7 @@ import uuid
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-from . import dialogue, mandate, memory, revisit
+from . import dialogue, interpret, mandate, memory, revisit
 from .model import LABELS, RECORDS, SHAREABLE, example, snapshot
 from .sources import compact, today
 from .validation import Conflict, Invalid, require, value
@@ -182,10 +182,11 @@ def transition(events, state, d):
 
 
 class Store:
-    def __init__(self, path, client=None, ranker=None):
+    def __init__(self, path, client=None, ranker=None, decider=None):
         self.owner = uuid.uuid4().hex
         self.held = {}
         self.client = client
+        self.decider = decider
         self.ranker = ranker
         self.chat_lock = threading.Lock()
         self.path = path
@@ -360,7 +361,12 @@ class Store:
                 modes=CAPABILITIES,
                 shareable=SHAREABLE,
                 points=dialogue.digest(events),
-                mode=self.client.mode() if self.client else "local",
+                mode=self.mode(),
+                decisions=self.decider is not None,
+                subscription=self.client is not None,
+                localOnly=interpret.protected(events)
+                if self.decider
+                else any(e.get("private") for e in events),
                 excluded=sorted(memory.exclusions(events)),
                 reminders=memory.reminders(
                     events, item, lambda ref: self.history(db, ref)
@@ -368,9 +374,20 @@ class Store:
                 **state,
             )
 
+    def mode(self):
+        if self.decider is not None and self.decider.off.exists():
+            return "off"
+        if self.client:
+            return self.client.mode()
+        return "decision" if self.decider else "local"
+
     def connection(self):
         # This endpoint never opens an item, checks an account or starts the CLI.
-        return {"mode": self.client.mode() if self.client else "local", "sample": TRIAL}
+        return {
+            "mode": self.mode(),
+            "sample": TRIAL,
+            "decisions": self.decider is not None,
+        }
 
     def trial(self):
         # A single fixed, public question. No item, history, or database access.
@@ -422,6 +439,9 @@ class Store:
                     control = revisit.edit_during_work(
                         d["text"], events, control, state["review"]
                     )
+                    control = dialogue.check_redirect(
+                        d["text"], events, control, state["review"]
+                    )
                 if control and "progress" in control:
                     return control
             if control:
@@ -452,12 +472,21 @@ class Store:
                 e = Answer(events, d["through"]).answer(d["text"])
                 require(e, "这个问题还没有可核对的依据。")
             else:
+                disabled = self.mode() == "off"
+                online = d.get("online") is True and not disabled
                 e = dialogue.respond_with_model(
                     d["text"],
                     events,
                     self.ranker,
-                    self.client if d.get("online") is True else None,
+                    self.client if online else None,
+                    self.decider if online else None,
                 )
+                if (
+                    disabled
+                    and d.get("online") is True
+                    and e.get("fallback") == "local"
+                ):
+                    e["fallback"] = "off"
             with self.transaction() as db:
                 verify(db)
                 if e.get("asOf") and e["asOf"] != str(today()):
@@ -482,8 +511,14 @@ class Store:
         if d.get("action") == "say":
             return self.converse(d)
         if d.get("action") == "mode":
-            require(self.client is not None, "此版本只在本机使用。")
-            return self.client.enable(d.get("enabled"))
+            require(self.client or self.decider, "此版本只在本机使用。")
+            enabled = d.get("enabled")
+            require(type(enabled) is bool)
+            if self.decider:
+                self.decider.enable(enabled)
+            if self.client:
+                self.client.enable(enabled)
+            return self.mode()
         read_only = d.get("action") in ("recall", "past", "later", "handoff")
         with self.transaction(not read_only) as db:
             if d.get("action") == "create":

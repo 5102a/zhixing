@@ -9,6 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .decisions import Decisions
 from .language import AppleRanker
 from .store import Conflict, Invalid, Store, encode
 from .subscription import Subscription
@@ -91,9 +92,9 @@ class Handler(BaseHTTPRequestHandler):
     do_POST = do_GET
 
 
-def server(db, port, client=None):
+def server(db, port, client=None, decider=None):
     http = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    http.store = Store(db, client, AppleRanker())
+    http.store = Store(db, client, AppleRanker(), decider)
     return http
 
 
@@ -106,11 +107,36 @@ if __name__ == "__main__":
     parser.add_argument(
         "--codex", action="store_true", help="允许本机通过官方 ChatGPT 订阅使用文字对话"
     )
+    parser.add_argument(
+        "--decision-key-file", type=Path, help="启用 D1.3 Ultra，指定受保护的凭据文件"
+    )
+    parser.add_argument(
+        "--decision-gateway",
+        nargs=2,
+        metavar=("PORT", "EXECUTABLE"),
+        help="使用已验证的本机决策网关及其专用客户端凭据",
+    )
     args = parser.parse_args()
+    gateway = None
+    if args.decision_gateway:
+        port, binary = args.decision_gateway
+        if not (
+            args.decision_key_file
+            and port.isdecimal()
+            and 0 < int(port) <= 65535
+            and Path(binary).is_absolute()
+        ):
+            parser.error("本机网关需要专用凭据文件、有效端口和可执行文件绝对路径。")
+        gateway = int(port), binary
     os.umask(0o077)
     args.data.mkdir(parents=True, exist_ok=True)
     cli = shutil.which("codex") if args.codex else None
     client = Subscription(args.data, cli) if args.codex else None
-    with server(args.data / "items.sqlite3", args.port, client) as http:
+    decider = (
+        Decisions(args.data, args.decision_key_file, gateway)
+        if args.decision_key_file
+        else None
+    )
+    with server(args.data / "items.sqlite3", args.port, client, decider) as http:
         print(f"知行 · http://127.0.0.1:{http.server_port}/", flush=True)
         http.serve_forever()

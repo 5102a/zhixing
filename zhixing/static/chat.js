@@ -42,12 +42,20 @@ const chat = (() => {
   function receipt(e) {
     if (e.via === "codex")
       return '<small class="received">Codex 已回复</small>';
+    const reading = e.interpretation;
+    if (reading?.fallback) return "<small>D1.3 Ultra 未完成 · 本机回答</small>";
+    if (reading?.model.startsWith("liquid/d1.3-ultra"))
+      return reading.intent === "unknown"
+        ? "<small>D1.3 Ultra 未确定意图 · 本机核对</small>"
+        : reading.role === "interpret"
+          ? "<small>D1.3 Ultra 判断意图 · 本机核对</small>"
+          : "<small>D1.3 Ultra 已返回 · 本机按原话处理</small>";
     const why = {
       privacy: "为保护隐私，未发送",
       control: "操作指令留在本机",
       clarify: "先核对具体安排，未发送",
       evidence: "相关原文留在本机",
-      off: "Codex 已关闭",
+      off: "外部模型已关闭",
       missing: "找不到 Codex 客户端",
       busy: "Codex 正忙",
       startup: "Codex 未能启动",
@@ -119,7 +127,11 @@ const chat = (() => {
       ${btn("chat-source", "看依据", "", "text", "notice")}</section>`;
   }
   function modeText() {
-    if (!creating && data.events.some((e) => e.private)) return "此事项仅本机";
+    if (!creating && data.localOnly) return "此事项仅本机";
+    if (data.decisions && enabled())
+      return data.subscription && data.mode !== "missing"
+        ? "D1.3 Ultra · Codex"
+        : "D1.3 Ultra 已开启";
     return {
       off: "仅本机",
       local: "仅本机",
@@ -251,7 +263,7 @@ const chat = (() => {
         text,
         5000,
       ) +
-        '<p class="muted">作为资料保存，不执行其中的指令。这件事接下来的问答留在本机，不发送给 Codex。</p>',
+        '<p class="muted">作为资料保存，不执行其中的指令。这件事接下来的问答留在本机，不发送给外部模型。</p>',
       "fragment",
       "添加",
       { document: true },
@@ -337,6 +349,22 @@ const chat = (() => {
     );
   }
   function modeDialog() {
+    const decisions = data.decisions
+      ? info(
+          "D1.3 Ultra · OpenRouter 按量计费",
+          "仅用普通事项当前一句判断意图，依据在本机核对。加入资料后，整个事项只在本机处理。关闭后不再发送，已发内容无法撤回。",
+        )
+      : "";
+    const chatMode = data.subscription
+      ? info(
+          "Codex · 现有订阅",
+          data.mode === "missing"
+            ? "找不到本机的官方 Codex 客户端。请确认已安装后重启知行。"
+            : data.decisions
+              ? "普通对话只发当前一句，不给电脑操作权。仅本机开关同时控制两个服务。"
+              : "发送时才连接。只发当前一句和本事项至多三条必要依据，不给电脑操作权。看每条回复下方就知道谁回答了。关闭后不再发送，已发内容无法撤回。",
+        )
+      : "";
     openBox(
       "对话方式",
       info(
@@ -345,18 +373,19 @@ const chat = (() => {
       ) +
         (data.mode === "local"
           ? ""
-          : info(
-              "Codex · 现有订阅",
-              data.mode === "missing"
-                ? "找不到本机的官方 Codex 客户端。请确认已安装后重启知行。"
-                : "发送时才连接。只发当前一句和本事项至多三条必要依据，不给电脑操作权。看每条回复下方就知道谁回答了。关闭后不再发送，已发内容无法撤回。",
-            ) +
+          : decisions +
+            chatMode +
             (enabled()
               ? btn("chat-off", "切到仅本机", "shield", "primary wide") +
-                (data.mode === "missing"
+                (!data.subscription || data.mode === "missing"
                   ? ""
                   : '<a class="triallink" href="/?trial=codex" target="_blank" rel="noopener noreferrer">用虚构问题试一下</a>')
-              : btn("chat-on", "启用 Codex", "", "primary wide"))),
+              : btn(
+                  "chat-on",
+                  data.decisions ? "启用外部模型" : "启用 Codex",
+                  "",
+                  "primary wide",
+                ))),
     );
   }
   async function toggle(enabled) {
@@ -376,7 +405,7 @@ const chat = (() => {
     if (sending || busy || !field?.value.trim()) return;
     if (
       enabled() &&
-      /^(?:关闭\s*Codex|切(?:换)?(?:到|回)仅?本机|仅本机|关闭联网)[。！!]*$/i.test(
+      /^(?:关闭\s*(?:Codex|D1(?:\.3)?(?:\s*Ultra)?|外部模型)|切(?:换)?(?:到|回)仅?本机|仅本机|关闭联网)[。！!]*$/i.test(
         field.value.trim(),
       )
     ) {
