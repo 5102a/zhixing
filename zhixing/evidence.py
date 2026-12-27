@@ -7,12 +7,14 @@ deliberately absent. Each displayed clause carries its own proof obligations.
 import re
 from datetime import date
 
+from .mandate import PROGRESS
 from .memory import exclusions
 from .sources import (
     AMOUNT,
     CHOICE,
     DATE,
     NUM,
+    PROPOSAL,
     TENTATIVE,
     WHY,
     alias,
@@ -64,6 +66,175 @@ def choice(e, year):
     return tail, day(s, year) or day(e.get("scope", ""), year), reason, refs
 
 
+def hold(raw, reply="先不改原安排。", **extra):
+    """Keep the actual utterance without letting it serve as a premise."""
+    return dict(
+        kind="turn",
+        utterance=raw,
+        text=raw,
+        reply=reply,
+        via="local",
+        fallback="clarify",
+        discussion=True,
+        **extra,
+    )
+
+
+_CHANGE = re.compile(r"改[为成到]|更正(?:为)?|调整为|换成|改口|我(?:是)?说的是|我是说")
+_NEGATED = re.compile(
+    r"^(?:不对[，,。]?)?不是("
+    + AMOUNT.pattern
+    + r")[，,。]?(?:而是|是|改为|改成|应该是)("
+    + AMOUNT.pattern
+    + r")[。！!]*$"
+)
+_AFFIRMED_FIRST = re.compile(
+    rf"(?:是|应该是|确定是)?{AMOUNT.pattern}[，,。]不是{AMOUNT.pattern}[。！!]*"
+)
+
+
+_ONE_OFF = r"(?:仅限|仅|只有|只限|只改)?(?:本次|这次|本场|这一场)(?:例外)?"
+_EDIT_CONTEXT = re.compile(
+    rf"(?:{_ONE_OFF}|[，,：:]|请|帮我|麻烦|我|我们|确认|现在|确定|就|这场|这批|只限|仅限|仅|只有|只|例外|"
+    r"下一场|下一次|下次|对|不对|你理解错了|我说错了|纠正一下|更正|实际|报名|人数|数量|重量|时长|总重|"
+    r"费用|预算|时间|定额|把|从|原来的|原来|之前的|之前|调整一下|最后|最终|场|的|上午|下午|中午|晚上|"
+    r"第[一二三四五六七八九十\d]+场){0,16}"
+)
+_EDIT_END = re.compile(
+    rf"(?:{_ONE_OFF}|[，,。！!]|了|吧|即可|为准|不变|其他场次不变|其余不变|其他不变|"
+    r"不影响其他场次|下次照旧|其他场次照旧|只要短稿|先给我看|先别发|别发){0,8}"
+)
+
+
+def explicit_edit(s, edit, amounts, current):
+    """Only consume a clear replacement, never the last number of arbitrary prose."""
+    if not edit or len(amounts) > 2 or edit.end() > amounts[-1].start():
+        return False
+    left = s[: edit.start()]
+    if len(amounts) == 2:
+        old = amounts[0]
+        if old.end() > edit.start() or number(old[1]) != current:
+            return False
+        left = left[: old.start()] + left[old.end() :]
+    prefix = re.split("[，,。！？?]", left, maxsplit=1)
+    if PROGRESS.fullmatch(prefix[0]):
+        left = prefix[1] if len(prefix) == 2 else ""
+    # A date may qualify either the subject or the new value.
+    middle = s[edit.end() : amounts[-1].start()]
+    if edit[0].startswith("更正"):
+        middle = re.sub(r"(?:改[成到为]|调整为|改用|换成|是|为)$", "", middle)
+    return all(
+        _EDIT_CONTEXT.fullmatch(DATE.sub("", part)) for part in (left, middle)
+    ) and bool(_EDIT_END.fullmatch(s[amounts[-1].end() :]))
+
+
+def correction(raw, s, events, *, scope_reply=None):
+    """Resolve a single explicit change. Preserve original wording for review."""
+    # In 仅这一次, 一次 limits the scope, it is not the old quantity.
+    s = s.replace("这一次", "这次")
+    amounts = list(AMOUNT.finditer(s))
+    first = _AFFIRMED_FIRST.fullmatch(s)
+    negated = first or _NEGATED.fullmatch(s)
+    edit = _CHANGE.search(s)
+    if not amounts or not (edit or negated) or CHOICE.search(s):
+        return
+    if TENTATIVE.search(s) and not negated:
+        return hold(raw)
+    if re.search("上限|最多|至多|至少|限制|授权|代我|预订|批准|帮我发|请发送", s):
+        return
+    new = amounts[0] if first else amounts[-1]
+    unit = canonical(new[2])
+    # An explicit split ("two boxes, five kg each") supplies two independent
+    # measurements. Route the dated statement to the multi-unit reader below.
+    if (
+        DATE.search(s)
+        and len(amounts) == 2
+        and canonical(amounts[0][2]) != unit
+        and re.search(r"每|单", s[amounts[0].end() : new.start()])
+    ):
+        return
+    ctx = Answer(events)
+    scope = compact(scope_reply) if scope_reply else s
+    target = day(scope, ctx.year)
+    slot = occurrence(scope)
+    if DATE.search(scope) and (not target or len(DATE.findall(scope)) != 1):
+        return hold(raw, "要改的是哪一天？", clarify=True)
+    if not target and len({d for d, _ in ctx.dates}) == 1:
+        target = ctx.dates[-1][0]
+    options = [
+        (d, n, r, occurrence(t))
+        for d, n, u, r, t in ctx.values
+        if d and u == unit and ctx.events[r["id"] - 1]["kind"] == "fact"
+    ]
+    candidates = [
+        (d, n, r)
+        for d, n, r, session in options
+        if (not target or d == target) and (not slot or session == slot)
+    ]
+    if not options and not scope_reply:
+        return
+    if (
+        not candidates
+        and target
+        and not scope_reply
+        and DATE.search(s)
+        and not any(d == target for d, _, _, _ in options)
+    ):
+        return
+    if (
+        len(candidates) != 1
+        or ctx.cancelled
+        or (not slot and occurrence(candidates[0][2]["quote"]))
+    ):
+        return hold(
+            raw,
+            "要改的是哪一天、哪一场？",
+            clarify=True,
+            awaitingScope=not ctx.cancelled,
+            asOf=str(ctx.now),
+        )
+    d, current, r = candidates[0]
+    if (
+        number(new[1]) is None
+        or any(canonical(m[2]) != unit for m in amounts)
+        or not (negated or explicit_edit(s, edit, amounts, current))
+    ):
+        return hold(raw, "原数值或改法不明确，新的确定数值是多少？", clarify=True)
+    # Both parts of a two-turn correction remain independently quotable.
+    dependencies = [events[-1]["id"]] if scope_reply else []
+    if not DATE.search(scope):
+        dependencies.append(r["id"])
+    # Short numeric edits keep the object of the original observation. Without
+    # this anchor a count for an entirely different venue could become generic.
+    prior = events[r["id"] - 1]
+    original = prior.get("measuredAt") or r["id"]
+    measured_at = (
+        original
+        if any(
+            rule.unit == unit and mentions(rule.name, known(events[original - 1]))
+            for rule in ctx.rules
+        )
+        else None
+    )
+    if measured_at and original not in dependencies:
+        dependencies.append(original)
+    return {
+        "kind": "fact",
+        "text": events[-1]["utterance"] if scope_reply else raw,
+        "utterance": raw,
+        "scope": label(d) + slot,
+        "slot": slot,
+        "applies": str(d),
+        "measuredAt": measured_at,
+        "quantity": new[0],
+        "depends": dependencies,
+        "replaces": r["id"],
+        "reply": f"好，{label(d)}{slot}改为{new[0]}。",
+        "via": "local",
+        "fallback": "evidence",
+    }
+
+
 def statement(raw, events):
     """Preserve literal dated observations, without mutating unrelated choices."""
     s = compact(raw)
@@ -71,11 +242,25 @@ def statement(raw, events):
         r"[?？]|[吗呢]。?$|多少|为何|为什么|能否|有没有|是否|哪[里儿]|怎么办", s
     ):
         return
+    if (
+        PROPOSAL.search(s)
+        and re.search("改|换|选|决定|调整|取消|更正", s)
+        and not re.search("我(?:还)?(?:没有|没|未)选", s)
+    ):
+        return hold(raw)
     if re.search("撤回|取消|暂停", s):
         if not TENTATIVE.search(s) and re.fullmatch(
-            r"(?:我|已经|确定|决定|这次)*(?:取消(?:下次|下一场|这次).{0,12}|(?:下次|下一场|这次).{0,12}取消)[。！]?",
+            r"(?:我|已经|确定|决定){0,3}(?:取消(?:了)?(?:下次|下一场|这次|本次)(?:的)?(?:安排|活动|计划)?|(?:下次|下一场|这次|本次)(?:的)?(?:活动|安排|计划)?(?:已经|确定)?取消)(?:了)?[。！!]?",
             s,
         ):
+            ctx = Answer(events)
+            dates = {
+                (d, occurrence(r[0]["quote"]))
+                for _, d, _, r in ctx.choices
+                if d and d >= ctx.now
+            }
+            if len(dates) > 1:
+                return hold(raw, "要取消哪一次安排？", clarify=True)
             return {
                 "kind": "fact",
                 "text": raw,
@@ -87,50 +272,9 @@ def statement(raw, events):
                 "fallback": "evidence",
             }
         return
-    if (
-        re.search("改[为成]|更正|调整为", s)
-        and AMOUNT.search(s)
-        and not TENTATIVE.search(s)
-        and not CHOICE.search(s)
-    ):
-        unit = canonical(AMOUNT.search(s)[2])
-        ctx = Answer(events)
-        target = day(s, ctx.year)
-        if not target and len({d for d, _ in ctx.dates}) == 1:
-            target = ctx.dates[-1][0]
-        candidates = [
-            (d, r)
-            for d, n, u, r, t in ctx.values
-            if d
-            and u == unit
-            and (not target or target == d)
-            and occurrence(t) == occurrence(s)
-        ]
-        if len(candidates) == 1:
-            d, r = candidates[0]
-            if ctx.events[r["id"] - 1]["kind"] == "fact":
-                return {
-                    "kind": "fact",
-                    "text": raw,
-                    "utterance": raw,
-                    "scope": label(d),
-                    "applies": str(d),
-                    "depends": [] if DATE.search(s) else [r["id"]],
-                    "replaces": r["id"],
-                    "reply": f"好，{label(d)}改为{AMOUNT.search(s)[0]}。",
-                    "via": "local",
-                    "fallback": "evidence",
-                }
-        if candidates and not target:
-            return {
-                "kind": "turn",
-                "text": raw,
-                "utterance": raw,
-                "reply": "你要改哪一次？",
-                "clarify": True,
-                "via": "local",
-                "fallback": "clarify",
-            }
+    change = correction(raw, s, events)
+    if change:
+        return change
     if not (
         DATE.search(s)
         or CHOICE.search(s)
@@ -155,7 +299,9 @@ def statement(raw, events):
         reply = "这是后来补充的理由。"
     elif CHOICE.search(s):
         kind = "decision"
-        name, _, reason, _ = choice({"text": raw, "id": 0}, today().year) or (
+        name, selected_day, reason, _ = choice(
+            {"text": raw, "id": 0}, today().year
+        ) or (
             "",
             None,
             "",
@@ -163,6 +309,18 @@ def statement(raw, events):
         )
         if not name:
             return
+        if selected_day and re.search("我(?:决定)?改[用选]", s):
+            previous = [
+                r[0]["id"]
+                for _, when, _, r in Answer(events).choices
+                if selected_day == when
+                and occurrence(r[0]["quote"]) == occurrence(s)
+                and events[r[0]["id"] - 1]["kind"] == "decision"
+            ]
+            if len(previous) > 1:
+                return hold(raw, "要替换的是哪一个安排？", clarify=True)
+            if previous:
+                fields["replaces"] = previous[0]
         fields["reason"] = reason
         reply = f"好，选{name}。"
     elif DATE.search(s):
@@ -196,7 +354,8 @@ class Answer:
             e
             for e in self.visible
             if e["kind"] in ("decision", "fact", "goal", "turn")
-            and not e.get("claims")
+            and not e.get("discussion")
+            and (not e.get("claims") or e.get("quantity"))
             and not e.get("redirect")
             and not re.search(r"[？?]", known(e))
         ]
@@ -229,6 +388,21 @@ class Answer:
             if e.get("cancelled"):
                 self.cancelled = ref(e)
                 self.dates.clear()
+                continue
+            if e.get("quantity"):
+                self.years.add(date.fromisoformat(e["applies"]).year)
+                a = AMOUNT.fullmatch(e["quantity"])
+                if e.get("measuredAt"):
+                    s = known(events[e["measuredAt"] - 1]) + "，" + s
+                self.values.append(
+                    (
+                        date.fromisoformat(e["applies"]),
+                        number(a[1]),
+                        canonical(a[2]),
+                        ref(e),
+                        (e.get("slot") or "") + s,
+                    )
+                )
                 continue
             if (
                 TENTATIVE.search(s)
@@ -334,6 +508,36 @@ class Answer:
         ):
             return next(iter(candidates))
         return ""
+
+    def measurements(self, name, d, session, unit, cut=None):
+        """A unit, session and date must match, even for a silent recheck."""
+        allvals = [
+            v for v in self.values if v[0] == d and (not cut or v[3]["id"] <= cut)
+        ]
+        others = {
+            rule.name
+            for rule in self.rules
+            if rule.name != name and rule.unit == unit and (not cut or rule.id <= cut)
+        }
+        allvals = [
+            v
+            for v in allvals
+            if occurrence(v[4]) == session
+            and not any(mentions(other, v[4]) and other not in name for other in others)
+        ]
+        vals = [
+            v
+            for v in allvals
+            if v[2] == unit
+            and (
+                not name.startswith("单")
+                or not re.search("总共|总量|总重|合计|共重", v[4])
+                or "每" + name[1:] in v[4]
+            )
+        ]
+        if vals and re.search("改为|更正|改成|改到|调整为", vals[-1][4]):
+            vals = vals[-1:]
+        return allvals, vals
 
     def compare(
         self, q, name, d, anchors=(), cut=None, historic=False, alternate=False
@@ -476,26 +680,11 @@ class Answer:
             q,
         ):
             return
-        allvals = [
-            v for v in self.values if v[0] == d and (not cut or v[3]["id"] <= cut)
-        ]
         session = occurrence(q) or next(
             (occurrence(r["quote"]) for r in anchors if occurrence(r["quote"])), ""
         )
-        allvals = [v for v in allvals if occurrence(v[4]) == session]
-        vals = [
-            v
-            for v in allvals
-            if v[2] == unit
-            and (
-                not name.startswith("单")
-                or not re.search("总共|总量|总重|合计|共重", v[4])
-                or "每" + name[1:] in v[4]
-            )
-        ]
+        allvals, vals = self.measurements(name, d, session, unit, cut)
         direct = [number(m[1]) for m in AMOUNT.finditer(q) if canonical(m[2]) == unit]
-        if vals and re.search("改为|更正|改成|改到|调整为", vals[-1][4]):
-            vals = vals[-1:]
         nums = {v[1] for v in vals} | set(direct)
         proof = evidence + [v[3] for v in (vals or allvals)]
         for v in vals:
@@ -891,6 +1080,9 @@ class Answer:
             ):
                 return
             self.add("unknown", None, "现有资料还不能确认。")
+        return self.response(raw)
+
+    def response(self, raw):
         # Each distinct target day starts a new paragraph; no ungrounded summary.
         previous = None
         for point in self.points:

@@ -73,6 +73,11 @@ async function run() {
       await stop();
       await start(url.port);
     });
+  if (process.argv.includes("--revisit"))
+    return require("./browser-revisit.cjs")(context, url, async () => {
+      await stop();
+      await start(url.port);
+    });
   if (receipts || process.argv.includes("--chat"))
     return require("./browser-chat.cjs")(context, url, dir, async () => {
       await stop();

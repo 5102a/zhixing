@@ -94,6 +94,30 @@ const chat = (() => {
       .join("\n");
     return `<div class="welcome"><div class="land"></div><h1>${esc(item().title)}</h1><p>${esc(gist || "从这里接着聊。")}</p></div>`;
   }
+  // This view is derived on each read. It never adds a turn or opens a dialog.
+  function recheck(turns, returning) {
+    if (creating || !data.notice || !returning) return "";
+    const last = turns.at(-1);
+    if (
+      !last?.stale &&
+      last?.claims?.some(
+        (c) =>
+          c.property === "fits" &&
+          c.value === false &&
+          data.notice.claims.some(
+            (n) =>
+              n.subject === c.subject &&
+              n.date === c.date &&
+              n.amount === c.amount &&
+              n.unit === c.unit,
+          ),
+      )
+    )
+      return "";
+    return `<section class="recheck" aria-label="安排需调整"><div><strong>这处安排需要再看一下</strong>
+      <p>${esc(data.notice.text)}</p></div>
+      ${btn("chat-source", "看依据", "", "text", "notice")}</section>`;
+  }
   function modeText() {
     if (!creating && data.events.some((e) => e.private)) return "此事项仅本机";
     return {
@@ -120,10 +144,12 @@ const chat = (() => {
        .join("")}</nav>
      <div class="foot"><div>${icon("screen", 16)}记录保存在本机</div></div>`;
   }
-  function render() {
+  function render(returning = false) {
     const was = $("#chatinput") === document.activeElement;
     const oldTop = $("#flow")?.scrollTop;
     const oldKey = $("#flow")?.dataset.key;
+    const resume =
+      returning || oldKey !== key() || ($(".recheck") && !$("#pending"));
     const end =
       !$("#flow") ||
       $("#flow").scrollHeight - $("#flow").clientHeight - oldTop < 60;
@@ -145,6 +171,7 @@ const chat = (() => {
       ${creating ? "" : btn("chat-points", "要点", "layers", "plain") + btn("chat-more", "详情", "right", "plain")}</header>
      <div id="flow" data-key="${key()}"><div class="thread">
        ${turns.length ? turns.map(message).join("") : intro()}
+       ${recheck(turns, resume)}
      </div></div>
      <div class="dock"><div class="writing">
      ${!creating && data.grant ? `<div class="grantnote">${esc(data.progress)}${btn("revoke", "撤回授权", "", "text")}</div>` : ""}
@@ -232,12 +259,16 @@ const chat = (() => {
   }
   async function sources(id) {
     const current = data.item,
-      version = data.rev;
+      version = data.rev,
+      priorNotice = data.notice;
     if (id)
       try {
         const checked = await request("/api/item/" + current);
         if (current !== data.item || creating) return;
-        if (version !== checked.rev) {
+        if (
+          version !== checked.rev ||
+          (id === "notice" && priorNotice?.asOf !== checked.notice?.asOf)
+        ) {
           await load(current);
           return toast("内容有变，请查看最新依据");
         }
@@ -245,7 +276,11 @@ const chat = (() => {
       } catch {
         return toast("暂时无法核对依据");
       }
-    const turn = ev(Number(id));
+    const turn = id === "notice" ? data.notice : ev(Number(id));
+    if (id && !turn) {
+      render();
+      return toast("条件有变，请看最新安排");
+    }
     if (turn?.claims) {
       openBox(
         "判断依据",

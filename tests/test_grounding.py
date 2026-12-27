@@ -7,6 +7,7 @@ import time
 import unittest
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime
 from unittest.mock import Mock, patch
 
@@ -238,11 +239,11 @@ class Grounding(unittest.TestCase):
                 )
 
     def test_preserve_old_tables(self):
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("DROP TABLE leases")
             before = db.execute("SELECT * FROM events").fetchall()
         self.s = Store(self.path)
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             self.assertEqual(before, db.execute("SELECT * FROM events").fetchall())
 
     def test_cancel_and_duplicate_import(self):

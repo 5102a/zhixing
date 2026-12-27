@@ -78,21 +78,21 @@ async function request(path, payload) {
   if (!r.ok) throw Error(body.error);
   return body;
 }
-async function load(id) {
+async function load(id, returning = false) {
   const ticket = ++loading;
   try {
     const next = await request("/api/item/" + id);
     if (ticket !== loading || modal.open) return;
     data = next;
     localStorage.setItem("current", id);
-    render();
+    render(returning);
   } catch (e) {
     if (!data && id !== "demo") return load("demo");
     toast(e.message);
   }
 }
-function render() {
-  if (tab === "chat") return chat.render();
+function render(returning = false) {
+  if (tab === "chat") return chat.render(returning);
   renderDetails();
 }
 function renderDetails() {
@@ -389,6 +389,9 @@ function detail(e) {
     body += btn("correct", "追加更正", "pen", "border", e.id);
   openBox(data.labels[e.kind] + " · #" + e.id, body + memoryUI.controls(e));
 }
+function recheckNote() {
+  return data.notice ? `<div class="alert">${esc(data.notice.text)}</div>` : "";
+}
 function showResult(e) {
   const grant = ev(e.target),
     review = data.events.find((x) => x.target === e.id);
@@ -399,7 +402,7 @@ function showResult(e) {
       : "仅作历史参考";
   openBox(
     esc(e.text) + " · " + status,
-    `<pre>${esc(e.output)}</pre>${btn("copy", "复制结果", "layers", "text")}
+    `${data.review?.id === e.id ? recheckNote() : ""}<pre>${esc(e.output)}</pre>${btn("copy", "复制结果", "layers", "text")}
     <details><summary>核对证据与输入</summary>
     ${info("执行记录", e.worker + " · " + time(e.at) + " · 单次授权 #" + e.target)}
     ${info("处理方式", e.check)}${info("结果 SHA-256", e.digest)}${jobInputs(grant.job)}</details>
@@ -414,7 +417,8 @@ function materials(handoff = false) {
     : `<label>交给本地整理器<select name="mode">${modes.map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}</select></label>`;
   openBox(
     handoff ? "生成交接摘录" : "发起委托",
-    picker +
+    recheckNote() +
+      picker +
       '<div id="materials"></div>' +
       (handoff
         ? ""
@@ -716,7 +720,8 @@ setInterval(() => {
     load(data.item);
 }, 3000);
 window.addEventListener("focus", () => {
-  if (data && !modal.open && !busy && !$("#chatinput")?.value) load(data.item);
+  if (data && !modal.open && !busy && !$("#chatinput")?.value)
+    load(data.item, true);
 });
 if (new URLSearchParams(location.search).get("trial") === "codex") chat.trial();
 else load(localStorage.getItem("current") || "demo");

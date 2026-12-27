@@ -7,6 +7,7 @@ change decisions, and nothing in this module can approve or dispatch a job.
 import re
 
 from . import evidence as grounding
+from . import revisit
 from .language import nearest
 from .memory import exclusions, match, normalize, project
 from .model import snapshot
@@ -376,7 +377,14 @@ def respond(raw, events, ranker=None):
             replaces=previous["id"],
         )
     if re.search(HEDGE, statement) and not (
-        re.match(r"^我(?:们)?希望", statement)
+        (
+            re.match(r"^我(?:们)?希望", statement)
+            or (
+                not events
+                and re.search(r"(?:^|[，,。])(?:我(?:们)?)?希望", statement)
+                and not re.search(HEDGE, statement.replace("希望", ""))
+            )
+        )
         and not re.search(CHANGE + "|" + SET, statement)
     ):
         return say("先不改现有安排。" if choices else "这还没定，先留作参考。")
@@ -454,6 +462,9 @@ def respond_with_model(raw, events, ranker=None, client=None):
     """Only literal user language may become a decision. Model output is data."""
     private = any(e.get("private") for e in events)
     if events:
+        result = revisit.respond(raw, events)
+        if result:
+            return result
         if re.search(ASK, raw):
             result = grounding.Answer(events).answer(raw)
             if result:

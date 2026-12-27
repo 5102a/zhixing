@@ -11,9 +11,9 @@ import uuid
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-from . import dialogue, mandate, memory
+from . import dialogue, mandate, memory, revisit
 from .model import LABELS, RECORDS, SHAREABLE, example, snapshot
-from .sources import today
+from .sources import compact, today
 from .validation import Conflict, Invalid, require, value
 from .worker import CAPABILITIES
 
@@ -329,6 +329,9 @@ class Store:
             row = e.copy()
             row.pop("blocks", None)
             row.pop("depends", None)
+            row.pop("about", None)
+            row.pop("aim", None)
+            row.pop("measuredAt", None)
             row.pop("amendment", None)
             if e.get("claims") and (e["id"] < latest or e.get("asOf") != str(today())):
                 row["stale"] = True
@@ -347,8 +350,10 @@ class Store:
                 )
             ]
             events = self.history(db, item)
+            state = self.state(db, item, events)
             return dict(
                 items=items,
+                notice=None if state["paused"] else revisit.notice(events),
                 item=item,
                 events=self.display(events),
                 labels=LABELS,
@@ -360,7 +365,7 @@ class Store:
                 reminders=memory.reminders(
                     events, item, lambda ref: self.history(db, ref)
                 ),
-                **self.state(db, item, events),
+                **state,
             )
 
     def connection(self):
@@ -408,6 +413,15 @@ class Store:
                 events = self.history(db, item)
                 state = self.state(db, item, events)
                 control = mandate.control(d["text"], state)
+                # A re-entry during live work is a read, not a new instruction.
+                if state["grant"] and revisit.CONTINUE.fullmatch(
+                    compact(d["text"]).rstrip("。！!？?")
+                ):
+                    return {"progress": state["progress"], "status": state["status"]}
+                if control and control.get("kind") in ("turn", "freeze"):
+                    control = revisit.edit_during_work(
+                        d["text"], events, control, state["review"]
+                    )
                 if control and "progress" in control:
                     return control
             if control:

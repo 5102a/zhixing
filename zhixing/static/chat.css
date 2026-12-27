@@ -105,6 +105,35 @@
 .avatar {
   margin-top: 2px;
 }
+.recheck {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  justify-content: space-between;
+  border-left: 3px solid #bb7f38;
+  background: #fdf7ed;
+  border-radius: 3px 12px 12px 3px;
+  margin: 2px 0 12px;
+  padding: 14px 18px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+  color: #62451e;
+}
+.recheck strong {
+  display: block;
+  font-weight: 600;
+  font-size: 14px;
+}
+.recheck p {
+  font-size: 15px;
+  margin: 2px 0 0;
+}
+.recheck button.text {
+  flex: none;
+  color: #74511a;
+  font-size: 13px;
+  padding: 6px 0;
+}
 .byline {
   display: flex;
   align-items: center;

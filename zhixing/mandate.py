@@ -2,9 +2,12 @@
 
 import re
 
+from .sources import TENTATIVE
+
 PROGRESS = re.compile(
     r"(?:请问|看一下|查一下|看看|现在|目前|这次委托)*(?:进度(?:怎么样|如何|到哪了|怎样)?|做到哪(?:一步|里)?了|做完了吗|完成了吗|还在做吗|整理好了吗|查看进度)[？?。!！]*"
 )
+QUESTION = re.compile("可不可以|是否|能不能|能否|行不行|好不好|[?？吗呢]$")
 STATUS = {
     "idle": "还没有委托。",
     "approved": "已经批准，还没开始。",
@@ -118,6 +121,7 @@ def control(raw, state):
             "这份稿件已交付，现在只保留在历史中。",
             target=state["review"]["target"],
         )
+    asking = QUESTION.search(text)
     if state["grant"]:
         if re.search(r"(?:^|[，。！？,?])(?:请|先|马上|立即)*(?:撤回|撤销|取消)", text):
             return event("revoke", STATUS["revoked"], target=state["grant"]["id"])
@@ -126,10 +130,16 @@ def control(raw, state):
             text,
         ):
             return event("thaw", "保留原条件，仍按原来的期限。")
-        if re.search(
-            "要不|也许|要不要|可不可以|是否|如果|假如|[?？]$", text
-        ) or not re.search("改[为成到用]|换成|只要|更正|不要|调整|重新|变更", text):
+        if (
+            TENTATIVE.search(text)
+            or asking
+            or not re.search("改[为成到用]|换成|只要|更正|不要|调整|重新|变更", text)
+        ):
             return event("freeze", STATUS["frozen"])
+    if state["review"] and (
+        TENTATIVE.search(text) or (asking and re.search("改|调整|换|更正", text))
+    ):
+        return event("turn", "先不改安排，原稿仍待你确认。", discussion=True)
     if state["grant"] or re.search(
         "改[为成到用]|换成|只要|更正|不要|调整|重新|变更", text
     ):
