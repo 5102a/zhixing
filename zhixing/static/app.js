@@ -114,7 +114,7 @@ function render() {
     <div class="crumb">我的事项 ${icon("right", 14)} <b>${esc(current.title)}</b></div>
     ${btn(d.paused ? "resume" : "pause", d.paused ? "恢复事项" : "暂停事项", d.paused ? "play" : "pause", "plain")}
     ${btn("handoff", "交接", "share", "border")}</header>
-    <div class="content">
+    <div class="content ${tab === "memory" ? "remembering" : ""}">
       <section class="hero"><div class="status ${d.paused ? "off" : ""}">${d.paused ? "已暂停" : "进行中"}</div>
         <h1>${esc(current.title)}</h1>
         <button class="goal" data-act="detail" data-id="${goal.id}">${esc(goal.text)} ${icon("pen", 14)}</button>
@@ -122,6 +122,7 @@ function render() {
       <div class="tabs">${[
         ["now", "当前进展"],
         ["past", "事项历程"],
+        ["memory", "知行记忆"],
         ["learn", "反馈与学习"],
       ]
         .map(
@@ -129,9 +130,14 @@ function render() {
             `<button type="button" data-act="tab" data-id="${id}" class="${tab === id ? "chosen" : ""}">${name}${id === "past" ? `<small>${d.rev}</small>` : ""}</button>`,
         )
         .join("")}</div>
-      <div class="columns"><article>${tab === "now" ? overview() : tab === "past" ? timeline() : learning()}</article>
-      <div class="side">${nextStep()}${recent()}</div></div>
+      ${
+        tab === "memory"
+          ? '<section id="memory"></section>'
+          : `<div class="columns"><article>${tab === "now" ? overview() : tab === "past" ? timeline() : learning()}</article>
+      <div class="side">${nextStep()}${memoryUI.reminders()}${recent()}</div></div>`
+      }
     </div>`;
+  if (tab === "memory") memoryUI.mount();
 }
 function row(e) {
   const label = data.labels[e.kind];
@@ -353,7 +359,7 @@ function detail(e) {
   if (e.kind === "result") return showResult(e);
   const replacement = data.events.find((x) => x.replaces === e.id);
   let body =
-    `<p class="muted">${time(e.at)} · ${esc(e.source || (e.kind === "guess" ? "用户记录的推测" : e.kind === "grant" ? "用户授权" : e.kind === "fact" ? "用户确认的事实" : "用户记录"))}</p>` +
+    `<p class="muted">${time(e.at)} · ${esc(e.source || (e.kind === "guess" ? "用户记录的推测" : e.kind === "grant" ? "用户授权" : e.kind === "fact" ? "用户陈述 · 未作外部核实" : "用户记录"))}</p>` +
     info("内容", e.text) +
     (e.reason ? info("背景与依据", e.reason) : "") +
     (e.scope ? info("适用范围", e.scope) : "") +
@@ -372,7 +378,7 @@ function detail(e) {
       : "");
   if (data.active.includes(e.id) && e.kind !== "confirm")
     body += btn("correct", "追加更正", "pen", "border", e.id);
-  openBox(data.labels[e.kind] + " · #" + e.id, body);
+  openBox(data.labels[e.kind] + " · #" + e.id, body + memoryUI.controls(e));
 }
 function showResult(e) {
   const grant = ev(e.target),
@@ -441,6 +447,7 @@ async function submit(command) {
   if (busy) return;
   ++loading;
   busy = true;
+  $("#layout").inert = true;
   try {
     const result = await request("/api/command", command);
     if (command.action === "handoff") {
@@ -451,7 +458,14 @@ async function submit(command) {
       return;
     }
     modal.close();
-    if (command.action === "create") tab = "now";
+    if (command.action === "create") {
+      memoryUI.reset();
+      tab = "now";
+    }
+    if (command.action === "fragment") {
+      memoryUI.reset();
+      tab = "memory";
+    }
     if (command.action === "feedback") tab = "learn";
     if (
       command.action === "grant" ||
@@ -478,10 +492,12 @@ async function submit(command) {
     }
   } finally {
     busy = false;
+    $("#layout").inert = false;
   }
 }
 function act(action, id) {
   if (busy) return;
+  if (action.startsWith("mem-")) return memoryUI.act(action, id);
   const e = ev(Number(id));
   const command = (action, target) =>
     submit({
@@ -495,11 +511,13 @@ function act(action, id) {
     case "menu":
       return document.body.classList.toggle("showrail");
     case "switch":
+      memoryUI.reset();
       document.body.classList.remove("showrail");
       tab = "now";
       window.scrollTo(0, 0);
       return load(id);
     case "tab":
+      memoryUI.reset();
       tab = id;
       render();
       return;

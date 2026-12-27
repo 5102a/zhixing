@@ -34,6 +34,8 @@ async function run() {
   const context = await browser.newContext({
     viewport: { width: 1366, height: 900 },
   });
+  if (process.argv.includes("--memory"))
+    return require("./browser-memory.cjs")(context, url);
   const p = await context.newPage(),
     errors = [];
   p.on("pageerror", (e) => errors.push(e.message));

@@ -13,6 +13,8 @@ from .store import Conflict, Invalid, Store, encode
 STATIC = Path(__file__).with_name("static")
 ASSETS = {
     "/": ("index.html", "text/html"),
+    "/memory.js": ("memory.js", "text/javascript"),
+    "/memory.css": ("memory.css", "text/css"),
     "/app.js": ("app.js", "text/javascript"),
     "/app.css": ("app.css", "text/css"),
     "/hills.svg": ("hills.svg", "image/svg+xml"),

@@ -1,0 +1,304 @@
+.remembering .hero {
+  display: none;
+}
+.remembering {
+  margin-top: 14px;
+}
+.remembering .tabs {
+  margin-top: 0;
+  margin-bottom: 22px;
+}
+.memohead,
+.memfilters,
+.searchbar,
+.memmeta,
+.memflags,
+.hitactions,
+.pastnav {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.memohead,
+.memfilters,
+.pastnav {
+  justify-content: space-between;
+}
+.memohead {
+  background: #e8f4ef;
+  padding: 23px 27px;
+  border-radius: 16px;
+  margin-bottom: 25px;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+}
+.memohead:after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  opacity: 0.63;
+  background:
+    linear-gradient(to right, #e8f4ef 23%, transparent 65%, #e8f4ef 89%),
+    url(/hills.svg) 75% 48%/51% auto no-repeat;
+}
+.memohead h2 {
+  font-size: 25px;
+  color: #154b40;
+  letter-spacing: 1px;
+}
+.memohead p {
+  color: #496f64;
+  font-size: 14px;
+  letter-spacing: 2px;
+}
+.memgrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(234px, 28%);
+  gap: 4%;
+}
+.memleft,
+.memaside {
+  min-width: 0;
+}
+.searchbar input {
+  margin: 0;
+  min-width: 0;
+  flex: 1;
+  padding: 10px 14px;
+  font-size: 15px;
+}
+.searchbar button {
+  height: 46px;
+  padding: 0 24px;
+}
+.memfilters {
+  margin: 16px 0;
+}
+.modes {
+  background: #f3f6f5;
+  padding: 3px;
+  border-radius: 10px;
+  display: flex;
+}
+.modes button {
+  font-size: 14px;
+  white-space: nowrap;
+  color: #526d63;
+  min-height: 33px;
+  padding: 5px 10px;
+}
+.modes .selected {
+  background: #fff;
+  box-shadow: 0 1px 4px #203d3720;
+  color: var(--green);
+}
+.memfilters select {
+  margin: 0;
+  font-size: 13px;
+  max-width: 42%;
+  width: auto;
+  padding: 7px 10px;
+  color: #325f54;
+  text-overflow: ellipsis;
+}
+.memguide,
+.reminders {
+  padding: 21px;
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  margin-bottom: 16px;
+}
+.memguide {
+  background: #f6f9f7;
+}
+.memaside h3 {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 16px;
+  color: #235f51;
+}
+.memguide p,
+.reminder p {
+  color: #5f746d;
+  font-size: 14px;
+  margin-top: 10px;
+  line-height: 1.75;
+}
+.reminder {
+  padding-top: 10px;
+  overflow-wrap: anywhere;
+}
+.reminder b {
+  font-weight: 500;
+}
+.reminder + .reminder {
+  border-top: 1px solid var(--line);
+}
+.side .reminders {
+  margin-top: 15px;
+}
+.hit {
+  padding: 19px 0 15px;
+  border-bottom: 1px solid var(--line);
+}
+.memmeta,
+.memflags,
+.hitactions,
+.pastnav {
+  flex-wrap: wrap;
+}
+.memmeta,
+.why,
+.memflags,
+.pastnav {
+  color: #61756e;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.memmeta b {
+  font-weight: 600;
+  color: var(--green);
+  font-size: 14px;
+}
+.memmeta time {
+  margin-left: auto;
+}
+.verbatim {
+  margin: 8px 0;
+  font-size: 16px;
+  white-space: pre-wrap;
+}
+.why {
+  margin: 9px 0;
+  color: #57776e;
+}
+.memflags span {
+  background: #eff5f1;
+  padding: 1px 7px;
+  color: #41695f;
+  font-size: 12px;
+  border-radius: 5px;
+}
+.old .memflags span {
+  background: #fcf3e3;
+  color: #8d5c21;
+}
+.hitactions {
+  margin-top: 8px;
+}
+.hitactions .plain {
+  margin-left: auto;
+}
+.hitactions button {
+  font-size: 13px;
+  min-height: 33px;
+}
+.hit .info {
+  padding: 8px 12px;
+  margin-bottom: 6px;
+}
+.inner .hit {
+  margin-bottom: 14px;
+}
+@media (max-width: 1100px) {
+  .memgrid {
+    grid-template-columns: 1fr;
+    gap: 17px;
+  }
+  .memaside {
+    display: contents;
+  }
+  .memaside .reminders {
+    order: -1;
+    margin-bottom: 0;
+  }
+  .memfilters select {
+    max-width: 48%;
+  }
+}
+@media (max-width: 750px) {
+  .tabs {
+    gap: 0;
+    justify-content: space-between;
+  }
+  .tabs small {
+    display: none;
+  }
+  .tabs button {
+    font-size: 13px;
+  }
+  .remembering .tabs {
+    margin-bottom: 15px;
+  }
+  .memohead {
+    padding: 15px 16px;
+    margin-bottom: 16px;
+  }
+  .memohead:after {
+    background-size:
+      100% 100%,
+      100% auto;
+    opacity: 0.37;
+  }
+  .memohead h2 {
+    font-size: 21px;
+  }
+  .memohead p {
+    font-size: 12px;
+    letter-spacing: 1px;
+  }
+  .memohead button {
+    padding: 5px 10px;
+    font-size: 13px;
+  }
+  .memfilters {
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 12px 0;
+  }
+  .memfilters select {
+    width: 100%;
+    max-width: none;
+  }
+  .modes {
+    width: 100%;
+  }
+  .modes button {
+    flex: 1;
+  }
+  .searchbar input {
+    font-size: 16px;
+    padding: 9px 8px;
+  }
+  .searchbar button {
+    padding: 0 12px;
+  }
+  .memmeta,
+  .memflags,
+  .hitactions {
+    gap: 5px;
+  }
+  .memmeta time {
+    font-size: 12px;
+  }
+  .hitactions button {
+    padding: 4px 5px;
+  }
+  .hitactions svg {
+    width: 14px;
+  }
+  .memmeta,
+  .why,
+  #hits > .muted {
+    font-size: 12px;
+  }
+  .verbatim {
+    font-size: 15px;
+  }
+  .memmeta b {
+    font-size: 13px;
+  }
+}

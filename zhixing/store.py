@@ -10,32 +10,12 @@ import uuid
 from contextlib import closing, contextmanager
 from pathlib import Path
 
+from . import memory
 from .model import LABELS, RECORDS, SHAREABLE, example, snapshot
+from .validation import Conflict, Invalid, require, value
 from .worker import CAPABILITIES
 
 TTL = 600
-
-
-class Invalid(Exception):
-    pass
-
-
-class Conflict(Invalid):
-    pass
-
-
-def require(ok, message="请求无效"):
-    if not ok:
-        raise Invalid(message)
-
-
-def value(data, key, limit=1200, required=True):
-    v = data.get(key, "")
-    require(
-        isinstance(v, str) and len(v) <= limit and (not required or v.strip()),
-        "请检查必填项和字数",
-    )
-    return v.strip()
 
 
 def encode(data):
@@ -259,12 +239,17 @@ class Store:
                 labels=LABELS,
                 modes=CAPABILITIES,
                 shareable=SHAREABLE,
+                excluded=sorted(memory.exclusions(events)),
+                reminders=memory.reminders(
+                    events, item, lambda ref: self.history(db, ref)
+                ),
                 **snapshot(events),
             )
 
     def command(self, d):
         require(isinstance(d, dict))
-        with self.transaction() as db:
+        read_only = d.get("action") in ("recall", "past", "later", "handoff")
+        with self.transaction(not read_only) as db:
             if d.get("action") == "create":
                 item = value(d, "item", 36)
                 try:
@@ -294,6 +279,10 @@ class Store:
             state = snapshot(events)
             if type(d.get("rev")) is not int or d["rev"] != state["rev"]:
                 raise Conflict("事项已更新，本次操作没有执行。请刷新后核对。")
+            if d.get("action") not in memory.ACTIONS:
+                require(
+                    d.get("sourceItem", item) == item, "委托和交接仅可使用本事项材料"
+                )
             if d.get("action") == "handoff":
                 rows = select_rows(events, state, d.get("ids"), "brief")
                 return (
@@ -303,6 +292,13 @@ class Store:
                         for r in rows
                     )
                 )
-            event = transition(events, state, d)
+            if d.get("action") in memory.ACTIONS:
+                source = d.get("sourceItem", item)
+                history = events if source == item else self.history(db, source)
+                event = memory.handle(d, events, source, history)
+                if read_only:
+                    return event
+            else:
+                event = transition(events, state, d)
             self.append(db, item, state["rev"] + 1, event)
             return item
