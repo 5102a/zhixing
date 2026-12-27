@@ -10,3 +10,13 @@
 /local/
 *.log
 .DS_Store
+
+# Runtime data and test artifacts
+__pycache__/
+*.py[cod]
+*.sqlite*
+*.db*
+node_modules/
+test-results/
+
+.ruff_cache/

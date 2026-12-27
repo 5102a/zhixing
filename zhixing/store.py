@@ -1,0 +1,308 @@
+"""Single-user transactional command boundary. No generic tool or shell endpoint."""
+
+import hashlib
+import json
+import sqlite3
+import subprocess
+import sys
+import time
+import uuid
+from contextlib import closing, contextmanager
+from pathlib import Path
+
+from .model import LABELS, RECORDS, SHAREABLE, example, snapshot
+from .worker import CAPABILITIES
+
+TTL = 600
+
+
+class Invalid(Exception):
+    pass
+
+
+class Conflict(Invalid):
+    pass
+
+
+def require(ok, message="请求无效"):
+    if not ok:
+        raise Invalid(message)
+
+
+def value(data, key, limit=1200, required=True):
+    v = data.get(key, "")
+    require(
+        isinstance(v, str) and len(v) <= limit and (not required or v.strip()),
+        "请检查必填项和字数",
+    )
+    return v.strip()
+
+
+def encode(data):
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+
+
+def execute(job):
+    """The only adapter. No user-selected program, arguments, paths or environment."""
+    try:
+        result = subprocess.run(
+            [sys.executable, "-I", "-S", str(Path(__file__).with_name("worker.py"))],
+            input=encode(job),
+            encoding="utf-8",
+            capture_output=True,
+            timeout=5,
+            cwd="/",
+            env={"PYTHONUTF8": "1"},
+            check=True,
+        )
+        return json.loads(result.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise Invalid("整理器未完成，未写入结果。请核对授权后重试。") from exc
+
+
+def select_rows(events, state, ids, mode):
+    require(isinstance(ids, list) and 1 <= len(ids) <= 20, "请选择 1 至 20 条记录")
+    rows = []
+    for index in ids:
+        require(
+            type(index) is int and index in state["active"],
+            "记录已失效或不属于当前事项",
+        )
+        e = events[index - 1]
+        require(e["kind"] in SHAREABLE, "不能使用推测、未确认的建议或历史记录")
+        row = {"id": index}
+        if mode == "reasons":
+            require(e.get("reason"), "所选记录缺少依据")
+            row["reason"] = e["reason"]
+        else:
+            row.update(label=LABELS[e["kind"]], text=e["text"], scope=e["scope"])
+        rows.append(row)
+    require(len(set(ids)) == len(ids))
+    return rows
+
+
+def prepare(events, state, data):
+    mode = value(data, "mode")
+    require(mode in CAPABILITIES, "此执行能力不可用")
+    if mode == "draft":
+        return {"mode": mode, "rows": [], "text": value(data, "draft", 5000)}
+    return {"mode": mode, "rows": select_rows(events, state, data.get("ids"), mode)}
+
+
+def transition(events, state, d):
+    action = value(d, "action")
+    if action == "record":
+        kind = value(d, "kind")
+        require(kind in RECORDS)
+        target = d.get("replaces")
+        if target is not None:
+            require(type(target) is int and target in state["active"])
+            old = events[target - 1]["kind"]
+            require(
+                old == kind
+                or (old in ("guess", "question") and kind in ("fact", "decision")),
+                "更正须对应原记录",
+            )
+        elif kind == "goal":
+            raise Invalid("请从原初衷发起修改")
+        return {
+            "kind": kind,
+            "text": value(d, "text"),
+            "replaces": target,
+            "reason": value(
+                d, "reason", required=kind != "question" or target is not None
+            ),
+            "scope": value(d, "scope", 100),
+        }
+    if action == "pause":
+        require(not state["paused"])
+        return {"kind": "pause", "text": "暂停委托，原授权失效。仍可整理记录。"}
+    if action == "resume":
+        require(state["paused"])
+        return {"kind": "resume", "text": "恢复事项。执行前需要重新授权。"}
+    if action == "feedback":
+        return {
+            "kind": action,
+            "text": value(d, "text"),
+            "suggestion": value(d, "suggestion", required=False),
+            "scope": value(d, "scope", 100),
+        }
+    if action in ("confirm", "dismiss"):
+        index = d.get("target")
+        require(type(index) is int and index in state["pending"])
+        previous = events[index - 1]
+        return {
+            "kind": action,
+            "text": previous["suggestion"],
+            "scope": previous["scope"],
+            "reason": value(d, "reason", required=False),
+            "replaces": index,
+        }
+    if action == "retire":
+        index = d.get("target")
+        require(
+            type(index) is int
+            and index in state["active"]
+            and events[index - 1]["kind"] == "confirm"
+        )
+        return {
+            "kind": "dismiss",
+            "text": "停止沿用这条经验",
+            "reason": value(d, "reason"),
+            "replaces": index,
+        }
+    require(not state["paused"], "事项已暂停")
+    if action == "grant":
+        require(not state["grant"] and not state["review"], "请先处理当前委托")
+        job = prepare(events, state, d)
+        return {
+            "kind": action,
+            "ticket": uuid.uuid4().hex,
+            "text": CAPABILITIES[job["mode"]],
+            "job": job,
+            "until": time.time() + TTL,
+        }
+    if action in ("run", "revoke"):
+        grant = state["grant"]
+        require(
+            grant
+            and grant["id"] == d.get("target")
+            and grant["ticket"] == d.get("ticket"),
+            "没有有效的单次授权",
+        )
+        if action == "revoke":
+            return {"kind": action, "text": "已撤回单次授权", "target": grant["id"]}
+        result = execute(grant["job"])
+        require(time.time() < grant["until"], "授权已到期，结果已丢弃")
+        digest = hashlib.sha256(result["output"].encode()).hexdigest()
+        return dict(
+            kind="result",
+            ticket=uuid.uuid4().hex,
+            target=grant["id"],
+            text=grant["text"],
+            digest=digest,
+            **result,
+        )
+    if action in ("accept", "reject"):
+        review = state["review"]
+        require(
+            review
+            and review["id"] == d.get("target")
+            and review["ticket"] == d.get("ticket"),
+            "结果已失效或已验收",
+        )
+        return {
+            "kind": action,
+            "target": review["id"],
+            "text": value(d, "text", required=action == "reject")
+            or "已核对内容，采纳为本地成果。",
+        }
+    raise Invalid("不支持此操作")
+
+
+class Store:
+    def __init__(self, path):
+        self.path = path
+        with self.transaction() as db:
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS items(id TEXT PRIMARY KEY,title TEXT, demo INTEGER, created REAL)"
+            )
+            db.execute("""CREATE TABLE IF NOT EXISTS events(
+                item TEXT REFERENCES items(id), seq INTEGER, body TEXT, PRIMARY KEY(item,seq))""")
+            if not db.execute("SELECT 1 FROM items LIMIT 1").fetchone():
+                db.execute(
+                    "INSERT INTO items VALUES('demo',?,1,?)",
+                    ("周末读书会", time.time()),
+                )
+                for i, e in enumerate(example(), 1):
+                    self.append(
+                        db, "demo", i, e, time.time() - (86400 if i <= 3 else 600)
+                    )
+
+    @contextmanager
+    def transaction(self, write=True):
+        with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            yield db
+
+    @staticmethod
+    def append(db, item, seq, e, at=None):
+        body = dict(id=seq, at=at or time.time(), **e)
+        db.execute("INSERT INTO events VALUES(?,?,?)", (item, seq, encode(body)))
+
+    @staticmethod
+    def history(db, item):
+        require(isinstance(item, str))
+        events = [
+            json.loads(row[0])
+            for row in db.execute(
+                "SELECT body FROM events WHERE item=? ORDER BY seq", (item,)
+            )
+        ]
+        require(events, "找不到事项")
+        return events
+
+    def read(self, item):
+        with self.transaction(False) as db:
+            items = [
+                {"id": i, "title": t, "demo": bool(d)}
+                for i, t, d in db.execute(
+                    "SELECT id,title,demo FROM items ORDER BY created DESC"
+                )
+            ]
+            events = self.history(db, item)
+            return dict(
+                items=items,
+                item=item,
+                events=events,
+                labels=LABELS,
+                modes=CAPABILITIES,
+                shareable=SHAREABLE,
+                **snapshot(events),
+            )
+
+    def command(self, d):
+        require(isinstance(d, dict))
+        with self.transaction() as db:
+            if d.get("action") == "create":
+                item = value(d, "item", 36)
+                try:
+                    require(str(uuid.UUID(item)) == item)
+                except ValueError as exc:
+                    raise Invalid("事项编号无效") from exc
+                title = value(d, "title", 56)
+                if db.execute("SELECT 1 FROM items WHERE id=?", (item,)).fetchone():
+                    raise Conflict("事项已存在，请刷新")
+                db.execute(
+                    "INSERT INTO items VALUES(?,?,0,?)", (item, title, time.time())
+                )
+                self.append(
+                    db,
+                    item,
+                    1,
+                    {
+                        "kind": "goal",
+                        "text": value(d, "text"),
+                        "reason": value(d, "reason", required=False),
+                        "scope": "本事项",
+                    },
+                )
+                return item
+            item = d.get("item")
+            events = self.history(db, item)
+            state = snapshot(events)
+            if type(d.get("rev")) is not int or d["rev"] != state["rev"]:
+                raise Conflict("事项已更新，本次操作没有执行。请刷新后核对。")
+            if d.get("action") == "handoff":
+                rows = select_rows(events, state, d.get("ids"), "brief")
+                return (
+                    "知行 · 交接摘录（仅供参考，不含任何执行授权。未授权发送、预订、修改或其他操作）\n\n"
+                    + "\n\n".join(
+                        f"#{r['id']} {r['label']}（{r['scope']}）\n{r['text']}"
+                        for r in rows
+                    )
+                )
+            event = transition(events, state, d)
+            self.append(db, item, state["rev"] + 1, event)
+            return item
