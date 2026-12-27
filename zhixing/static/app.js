@@ -232,11 +232,13 @@ function nextStep() {
     desc = "你仍可补充记录。恢复后，先前的授权不会重新生效。";
     action = btn("resume", "恢复事项", "play", "border wide");
   } else if (g) {
-    title = esc(g.text) + " · 待执行";
+    title = esc(g.text) + " · " + esc(d.progress);
     desc = "仅本次选定输入，" + time(g.until) + " 到期。";
     action =
       btn("detail", "核对输入", "layers", "text", g.id) +
-      btn("run", "立即执行", "play", "primary wide") +
+      (d.status === "approved"
+        ? btn("run", "立即执行", "play", "primary wide")
+        : "") +
       btn("revoke", "撤回授权", "", "plain wide");
   } else if (r) {
     title = "请验收" + esc(r.text);
@@ -424,7 +426,12 @@ function materials(handoff = false) {
     const mode = $("[name=mode]")?.value;
     const reasons = mode === "reasons";
     const rows = active().filter(
-      (e) => data.shareable.includes(e.kind) && (!reasons || e.reason),
+      (e) =>
+        !e.private &&
+        e.fallback !== "privacy" &&
+        !data.excluded.includes(e.id) &&
+        data.shareable.includes(e.kind) &&
+        (!reasons || e.reason),
     );
     $("#materials").innerHTML =
       mode === "draft"
@@ -450,9 +457,33 @@ function materials(handoff = false) {
   if (!handoff) $("[name=mode]").onchange = update;
   update();
 }
+async function runInBackground(command) {
+  const id = command.item;
+  modal.close();
+  if (data.item !== id || data.running) return;
+  data.running = true;
+  data.status = "running";
+  data.progress = "正在本机整理，可随时撤回。";
+  render();
+  try {
+    await request("/api/command", command);
+  } catch (e) {
+    if (data.item === id) toast(e.message);
+  }
+  if (data.item !== id || modal.open || busy) return;
+  await load(id);
+  if (
+    data.item === id &&
+    data.review?.target === command.target &&
+    !modal.open &&
+    tab !== "chat"
+  )
+    showResult(data.review);
+}
 async function submit(command) {
   if (busy) return;
   ++loading;
+  if (command.action === "run") return runInBackground(command);
   busy = true;
   $("#layout").inert = true;
   try {
@@ -471,7 +502,7 @@ async function submit(command) {
     }
     if (command.action === "fragment") {
       memoryUI.reset();
-      tab = "memory";
+      tab = command.document ? "chat" : "memory";
     }
     if (command.action === "feedback") tab = "learn";
     if (
@@ -481,16 +512,14 @@ async function submit(command) {
     )
       window.scrollTo(0, 0);
     await load(result.value);
-    if (command.action === "run" && data.review) showResult(data.review);
-    else
-      toast(
-        {
-          grant: "单次授权已记录，等待执行",
-          revoke: "授权已撤回",
-          accept: "已采纳，成果保存在本机",
-          pause: "已暂停，原授权已失效",
-        }[command.action] || "已保存到本机",
-      );
+    toast(
+      {
+        grant: "单次授权已记录，等待执行",
+        revoke: "授权已撤回",
+        accept: "已采纳，成果保存在本机",
+        pause: "已暂停，原授权已失效",
+      }[command.action] || "已保存到本机",
+    );
   } catch (e) {
     if (modal.open) $(".errors").textContent = e.message;
     else {

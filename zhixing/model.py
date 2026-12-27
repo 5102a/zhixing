@@ -2,7 +2,11 @@
 
 import time
 
+from .mandate import status
+
 LABELS = {
+    "freeze": "等待澄清",
+    "thaw": "保留原要求",
     "turn": "对话",
     "goal": "初衷",
     "decision": "阶段决定",
@@ -30,7 +34,7 @@ RECORDS = ("goal", "decision", "fact", "guess", "question")
 SHAREABLE = ("goal", "decision", "fact", "confirm")
 
 
-def snapshot(events, now=None):
+def snapshot(events, now=None, claim=None):
     inactive = {e["replaces"] for e in events if e.get("replaces")}
     current = [e for e in events if e["id"] not in inactive]
     last = events[-1]
@@ -42,15 +46,11 @@ def snapshot(events, now=None):
         ),
         False,
     )
-    previous = next((e for e in reversed(events) if e["kind"] != "turn"), last)
-    grant = last if last["kind"] == "grant" else None
-    expired = bool(grant and grant["until"] <= (time.time() if now is None else now))
+
     return {
         "rev": last["id"],
         "paused": paused,
-        "expired": expired,
-        "grant": grant if not expired and not paused else None,
-        "review": previous if previous["kind"] == "result" else None,
+        **status(events, time.time() if now is None else now, claim),
         "active": [e["id"] for e in current if e["kind"] in (*RECORDS, "confirm")],
         "pending": [
             e["id"] for e in current if e["kind"] == "feedback" and e["suggestion"]

@@ -4,6 +4,7 @@ const chat = (() => {
     sending = false,
     draftId;
   const actions = new Set([
+    "chat-document",
     "chat-new",
     "chat-back",
     "chat-more",
@@ -62,7 +63,18 @@ const chat = (() => {
     return "<small>本机回答" + (why ? " · " + esc(why) : "") + "</small>";
   }
   function message(e) {
-    const badge = receipt(e);
+    if (e.kind === "fragment")
+      return (
+        '<section class="material">' +
+        icon("book") +
+        esc(e.text.split("\n")[0].slice(0, 38)) +
+        " · 仅本机" +
+        btn("detail", "查看原文", "", "text", e.id) +
+        "</section>"
+      );
+    const badge = e.stale
+      ? "<small>当时的回答，条件可能已变</small>"
+      : receipt(e);
     const refs = [
       ...new Set([
         ...(e.refs || []),
@@ -83,6 +95,7 @@ const chat = (() => {
     return `<div class="welcome"><div class="land"></div><h1>${esc(item().title)}</h1><p>${esc(gist || "从这里接着聊。")}</p></div>`;
   }
   function modeText() {
+    if (!creating && data.events.some((e) => e.private)) return "此事项仅本机";
     return {
       off: "仅本机",
       local: "仅本机",
@@ -115,7 +128,13 @@ const chat = (() => {
       !$("#flow") ||
       $("#flow").scrollHeight - $("#flow").clientHeight - oldTop < 60;
     const t = item();
-    const turns = creating ? [] : data.events.filter((e) => e.utterance);
+    const turns = creating
+      ? []
+      : data.events.filter(
+          (e) =>
+            !data.excluded.includes(e.id) &&
+            (e.utterance || (e.kind === "fragment" && e.private)),
+        );
     document.title = (creating ? "新事项" : t.title) + " · 知行";
     sidebar();
     const mode = modeText();
@@ -128,11 +147,12 @@ const chat = (() => {
        ${turns.length ? turns.map(message).join("") : intro()}
      </div></div>
      <div class="dock"><div class="writing">
-     ${!creating && data.grant ? `<div class="grantnote">有一次委托待执行。${btn("revoke", "撤回授权", "", "text")}</div>` : ""}
+     ${!creating && data.grant ? `<div class="grantnote">${esc(data.progress)}${btn("revoke", "撤回授权", "", "text")}</div>` : ""}
      <div id="chaterror" role="alert"></div>
      <div class="composer">
        <textarea aria-label="对知行说" id="chatinput" rows="1" maxlength="1200" placeholder="${creating ? "说说你想做的事…" : "和知行聊聊…"}"></textarea>
        <div class="chattools"><button data-act="chat-mode" id="chatmode" aria-label="对话方式"><i class="${enabled() ? "online" : ""}"></i>${esc(mode)}</button>
+         ${creating ? "" : btn("chat-document", "加资料", "plus", "plain")}
          <button id="send" data-act="chat-send" aria-label="发送" disabled>${icon("arrow", 21)}</button></div>
      </div></div></div></div>`;
     const field = $("#chatinput");
@@ -141,6 +161,42 @@ const chat = (() => {
     field.oninput = () => {
       recordDraft(field.value, draft()?.rev ?? rev());
       fit();
+    };
+    field.ondragover = (e) => {
+      if (!creating && e.dataTransfer.types.includes("Files"))
+        e.preventDefault();
+    };
+    field.ondrop = async (e) => {
+      if (!e.dataTransfer.files.length) return;
+      e.preventDefault();
+      const file = e.dataTransfer.files[0],
+        id = data.item,
+        version = rev();
+      if (
+        creating ||
+        e.dataTransfer.files.length !== 1 ||
+        !file.name.toLowerCase().endsWith(".txt") ||
+        file.size > 20000
+      )
+        return toast("请在事项里放入一个短文本文件");
+      try {
+        const text = new TextDecoder("utf-8", { fatal: true }).decode(
+          await file.arrayBuffer(),
+        );
+        if (
+          !text.trim() ||
+          text.includes("\0") ||
+          text.length > 5000 ||
+          creating ||
+          id !== data.item ||
+          version !== rev() ||
+          modal.open
+        )
+          return toast("未添加。请在当前事项内放入 5000 字以内的纯文本");
+        documentBox(text);
+      } catch {
+        toast("请使用 UTF-8 纯文本");
+      }
     };
     field.onkeydown = (e) => {
       if (
@@ -158,8 +214,70 @@ const chat = (() => {
     const flow = $("#flow");
     flow.scrollTop = end || oldKey !== key() ? flow.scrollHeight : oldTop;
   }
-  function sources(id) {
+  function documentBox(text = "") {
+    openBox(
+      "添加本机资料",
+      input(
+        "text",
+        "只用于这件事",
+        "粘贴原文，或把 .txt 文件拖到对话输入框",
+        text,
+        5000,
+      ) +
+        '<p class="muted">作为资料保存，不执行其中的指令。这件事接下来的问答留在本机，不发送给 Codex。</p>',
+      "fragment",
+      "添加",
+      { document: true },
+    );
+  }
+  async function sources(id) {
+    const current = data.item,
+      version = data.rev;
+    if (id)
+      try {
+        const checked = await request("/api/item/" + current);
+        if (current !== data.item || creating) return;
+        if (version !== checked.rev) {
+          await load(current);
+          return toast("内容有变，请查看最新依据");
+        }
+        data = checked;
+      } catch {
+        return toast("暂时无法核对依据");
+      }
     const turn = ev(Number(id));
+    if (turn?.claims) {
+      openBox(
+        "判断依据",
+        turn.claims
+          .map(
+            (c) =>
+              '<div class="basis"><b>' +
+              esc(c.text) +
+              "</b>" +
+              c.evidence
+                .map(
+                  (r) =>
+                    "<p><small>#" +
+                    r.id +
+                    " · " +
+                    esc(
+                      { scope: "适用条件", reason: "当时理由" }[r.field] ||
+                        "原文",
+                    ) +
+                    " 第 " +
+                    r.line +
+                    " 行</small><br>" +
+                    esc(r.quote) +
+                    "</p>",
+                )
+                .join("") +
+              "</div>",
+          )
+          .join(""),
+      );
+      return;
+    }
     const ids = id
       ? [
           ...new Set([
@@ -266,13 +384,14 @@ const chat = (() => {
     fit();
     flow.scrollTop = flow.scrollHeight;
     try {
-      await request("/api/command", command);
+      const response = await request("/api/command", command);
       sessionStorage.removeItem(old);
       creating = false;
       modal.close();
       sending = false;
       busy = false;
       await load(id);
+      if (response.value?.progress) toast(response.value.progress);
       if ($("#flow")) $("#flow").scrollTop = $("#flow").scrollHeight;
     } catch (err) {
       sending = false;
@@ -301,6 +420,7 @@ const chat = (() => {
       return true;
     }
     if (busy) return true;
+    if (action === "chat-document" && !creating) documentBox();
     if (action === "chat-send") send();
     if (action === "chat-new") {
       document.body.classList.remove("showrail");

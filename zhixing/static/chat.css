@@ -349,3 +349,28 @@
 .trial .chathead a {
   flex: none;
 }
+
+.material {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 13px;
+  color: #49655c;
+  margin: 14px auto;
+  justify-content: center;
+  overflow-wrap: anywhere;
+}
+.material button {
+  flex-shrink: 0;
+}
+.chattools [data-act="chat-document"] {
+  margin-left: auto;
+  padding: 6px;
+  font-size: 13px;
+  color: #426c60;
+  flex-shrink: 0;
+}
+.basis p {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}

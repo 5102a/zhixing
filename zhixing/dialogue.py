@@ -6,6 +6,7 @@ change decisions, and nothing in this module can approve or dispatch a job.
 
 import re
 
+from . import evidence as grounding
 from .language import nearest
 from .memory import exclusions, match, normalize, project
 from .model import snapshot
@@ -24,9 +25,7 @@ CHANGE = r"(?:更正为|调整到|调整为|推迟到|提前到|改[成到为用
 SET = r"(?:我(?:们)?(?:已经)?决定|就(?:定[在为]?|选|用|按)|确定(?:在|为|用)?|暂定(?:在|为)?|定(?:在|于|为|到)|安排在|选定|敲定|采用|按照.{1,18}执行)"
 HEDGE = r"(?:说|认为|提出|提到|听到|想改|希望改|想换|还在想|没说|未定|不再|别再|不打算|先不|并未|哪怕|假[设如]|如果|要是|万一|或许|可能|大概|考虑|打算|还没|没定|不确定|未决定|暂不|并不|不想|不改|不打算|不决定|先别|别改|不要|不能|不换|没有|并非|不是|不一定|听说|据说|建议|希望|想过|要不要|好像|似乎|据说|[他说她你们人方友师长]说|有人|转述|[“「『\"]|说[，:：]|提议|打个比方|比如|举例|计划书)"
 ASK = r"(?:[?？]|[吗呢么]\s*[。！!]*$|为何|为什么|哪[个天里次场一]|是否|能否|怎么|怎样|多少|几点|谁|凭什么|什么|如何|可不可以|能不能|记得|帮我查|回顾|说说|告诉我)"
-HISTORY = (
-    r"(?:当初|原[来先]|一开始|最初|起初|过去|之前|先前|那[时次天]|为什么.{0,3}那样)"
-)
+HISTORY = r"(?:当时|当初|原[来先]|一开始|最初|起初|过去|之前|先前|那[时次天]|为什么.{0,3}那样)"
 REASON = r"(?:为什么|为何|原因|依据|怎么想|考虑了|怎么定的|为什么要)"
 RESUME = r"(?:接着(?:上次|之前|说|来)|继续上次|上次.{0,6}(?:到哪|说到|聊到)|接下来|继续吧|^继续$|从上次)"
 CURRENT = r"(?:现在|当前|目前|最后|最终|最新|后来|如今|定了什么|怎么安排|决定了什么|定下来|有什么安排|定的什么)"
@@ -208,7 +207,7 @@ def answer_question(text, events, ranker):
                 short(events[i - 1]["text"]) for i in ids
             ) + "。还没定下具体安排。", ids
     allowed = ("goal", "decision", "fact", "fragment", "confirm", "guess")
-    pool = [e for e in usable if e["kind"] in allowed][-18:]
+    pool = [e for e in usable if e["kind"] in allowed and not e.get("private")]
     query = normalize(text)
     hits = [(match(query, e)[0], e["id"], e) for e in pool]
     picked = max(hits)[2] if hits and max(hits)[0] > 0 else None
@@ -453,9 +452,19 @@ def slots(pattern, text):
 
 def respond_with_model(raw, events, ranker=None, client=None):
     """Only literal user language may become a decision. Model output is data."""
+    private = any(e.get("private") for e in events)
+    if events:
+        if re.search(ASK, raw):
+            result = grounding.Answer(events).answer(raw)
+            if result:
+                return result
+        else:
+            result = grounding.statement(raw, events)
+            if result:
+                return result
     mode = client.mode() if client is not None else "local"
     online = mode not in ("local", "off", "missing")
-    draft = respond(raw, events, None if online else ranker)
+    draft = respond(raw, events, None if online or private else ranker)
     draft["via"] = "local"
     greeting = draft.pop("greeting", False)
     control = draft.pop("control", False)
@@ -463,6 +472,12 @@ def respond_with_model(raw, events, ranker=None, client=None):
     def local(code):
         return dict(draft, fallback=code)
 
+    if private:
+        if draft["kind"] == "turn" and any(
+            events[i - 1]["kind"] == "fragment" for i in draft.get("refs", [])
+        ):
+            draft.update(refs=[], reply="还没有足够依据，能说得具体一点吗？")
+        return local("privacy")
     if not online:
         return local(mode)
     if (
@@ -495,7 +510,8 @@ def respond_with_model(raw, events, ranker=None, client=None):
             (e["text"], reason, e.get("scope", ""), e.get("utterance", ""))
         )
         if (
-            e.get("fallback") == "privacy"
+            e.get("private")
+            or e.get("fallback") == "privacy"
             or PRIVATE.search(source)
             or LOCAL_ONLY.search(source)
         ):

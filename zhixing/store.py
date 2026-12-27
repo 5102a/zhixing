@@ -11,8 +11,9 @@ import uuid
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-from . import dialogue, memory
+from . import dialogue, mandate, memory
 from .model import LABELS, RECORDS, SHAREABLE, example, snapshot
+from .sources import today
 from .validation import Conflict, Invalid, require, value
 from .worker import CAPABILITIES
 
@@ -51,6 +52,13 @@ def select_rows(events, state, ids, mode):
             "记录已失效或不属于当前事项",
         )
         e = events[index - 1]
+        require(
+            index not in memory.exclusions(events)
+            and not e.get("private")
+            and e.get("fallback") != "privacy"
+            and not dialogue.LOCAL_ONLY.search(e["text"]),
+            "这条材料仅限本人查看",
+        )
         require(e["kind"] in SHAREABLE, "不能使用推测、未确认的建议或历史记录")
         row = {"id": index}
         if mode == "reasons":
@@ -154,17 +162,8 @@ def transition(events, state, d):
         )
         if action == "revoke":
             return {"kind": action, "text": "已撤回单次授权", "target": grant["id"]}
-        result = execute(grant["job"])
-        require(time.time() < grant["until"], "授权已到期，结果已丢弃")
-        digest = hashlib.sha256(result["output"].encode()).hexdigest()
-        return dict(
-            kind="result",
-            ticket=uuid.uuid4().hex,
-            target=grant["id"],
-            text=grant["text"],
-            digest=digest,
-            **result,
-        )
+        require(state["status"] == "approved", "这次委托不能重复启动")
+        return grant
     if action in ("accept", "reject"):
         review = state["review"]
         require(
@@ -184,6 +183,8 @@ def transition(events, state, d):
 
 class Store:
     def __init__(self, path, client=None, ranker=None):
+        self.owner = uuid.uuid4().hex
+        self.held = {}
         self.client = client
         self.ranker = ranker
         self.chat_lock = threading.Lock()
@@ -194,6 +195,9 @@ class Store:
             )
             db.execute("""CREATE TABLE IF NOT EXISTS events(
                 item TEXT REFERENCES items(id), seq INTEGER, body TEXT, PRIMARY KEY(item,seq))""")
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS leases(item TEXT PRIMARY KEY, seq INTEGER, owner TEXT)"
+            )
             if not db.execute("SELECT 1 FROM items LIMIT 1").fetchone():
                 db.execute(
                     "INSERT INTO items VALUES('demo',?,1,?)",
@@ -228,6 +232,112 @@ class Store:
         require(events, "找不到事项")
         return events
 
+    def state(self, db, item, events):
+        lease = db.execute(
+            "SELECT seq,owner FROM leases WHERE item=?", (item,)
+        ).fetchone()
+        return snapshot(
+            events, claim=(lease[0], lease[1] == self.owner) if lease else None
+        )
+
+    def finish(self, db, item, grant, result):
+        events = self.history(db, item)
+        state = self.state(db, item, events)
+        key = (item, grant["ticket"])
+        if state["grant"] != grant or not state["running"]:
+            self.held.pop(key, None)
+            raise Conflict("原委托已失效，未交付。")
+        if state["status"] == "frozen":
+            self.held[key] = result
+            timer = threading.Timer(
+                max(0, grant["until"] - time.time()), self.held.pop, args=(key, None)
+            )
+            timer.daemon = True
+            timer.start()
+            return
+        digest = hashlib.sha256(result["output"].encode()).hexdigest()
+        self.append(
+            db,
+            item,
+            len(events) + 1,
+            dict(
+                kind="result",
+                ticket=uuid.uuid4().hex,
+                target=grant["id"],
+                text=grant["text"],
+                digest=digest,
+                **result,
+            ),
+        )
+        db.execute("DELETE FROM leases WHERE item=?", (item,))
+        self.held.pop(key, None)
+
+    def run(self, d):
+        item = d.get("item")
+        with self.transaction() as db:
+            events = self.history(db, item)
+            state = self.state(db, item, events)
+            if d.get("rev") != len(events) or state["running"]:
+                raise Conflict("委托已更新或已启动。")
+            require(type(d["rev"]) is int and d.get("sourceItem", item) == item)
+            grant = transition(events, state, d)
+            db.execute(
+                "INSERT OR REPLACE INTO leases VALUES(?,?,?)",
+                (item, grant["id"], self.owner),
+            )
+        try:
+            result = execute(grant["job"])
+        except Invalid:
+            with self.transaction() as db:
+                db.execute(
+                    "DELETE FROM leases WHERE item=? AND seq=? AND owner=?",
+                    (item, grant["id"], self.owner),
+                )
+            raise
+        with self.transaction() as db:
+            self.finish(db, item, grant, result)
+        return item
+
+    def record(self, db, item, events, state, event):
+        self.append(db, item, len(events) + 1, event)
+        g = state["grant"]
+        if event["kind"] == "thaw" and g:
+            held = self.held.get((item, g["ticket"]))
+            if held:
+                self.finish(db, item, g, held)
+        elif (
+            event["kind"] != "freeze"
+            and event["kind"] != "turn"
+            or event.get("redirect")
+        ):
+            for key in list(self.held):
+                if key[0] == item:
+                    self.held.pop(key, None)
+            db.execute("DELETE FROM leases WHERE item=?", (item,))
+
+    @staticmethod
+    def display(events):
+        """Old answers may be historical, but must not echo a closed source."""
+
+        hidden = memory.exclusions(events)
+        latest = max(
+            (e["id"] for e in events if e["kind"] != "turn" or e.get("redirect")),
+            default=0,
+        )
+        result = []
+        for e in events:
+            row = e.copy()
+            row.pop("blocks", None)
+            row.pop("depends", None)
+            row.pop("amendment", None)
+            if e.get("claims") and (e["id"] < latest or e.get("asOf") != str(today())):
+                row["stale"] = True
+            if e.get("refs") and hidden.intersection(e["refs"]):
+                row.pop("claims", None)
+                row.update(reply="请按现在的资料重新提问。", refs=[])
+            result.append(row)
+        return result
+
     def read(self, item):
         with self.transaction(False) as db:
             items = [
@@ -240,7 +350,7 @@ class Store:
             return dict(
                 items=items,
                 item=item,
-                events=events,
+                events=self.display(events),
                 labels=LABELS,
                 modes=CAPABILITIES,
                 shareable=SHAREABLE,
@@ -250,7 +360,7 @@ class Store:
                 reminders=memory.reminders(
                     events, item, lambda ref: self.history(db, ref)
                 ),
-                **snapshot(events),
+                **self.state(db, item, events),
             )
 
     def connection(self):
@@ -292,19 +402,52 @@ class Store:
             if version != rev:
                 raise Conflict("其他窗口刚更新了这件事。请看一下最新内容，再发送。")
 
+        if rev:
+            with self.transaction(False) as db:
+                verify(db)
+                events = self.history(db, item)
+                state = self.state(db, item, events)
+                control = mandate.control(d["text"], state)
+                if control and "progress" in control:
+                    return control
+            if control:
+                with self.transaction() as db:
+                    verify(db)
+                    state = self.state(db, item, events)
+                    if not (state["grant"] or state["review"]):
+                        raise Conflict("委托已结束，请查看最新状态。")
+                    self.record(db, item, events, state, control)
+                return item
+
         # Serialize retries, but never hold a database write lock during inference.
         with self.chat_lock:
             with self.transaction(False) as db:
                 verify(db)
                 events = self.history(db, item) if rev else []
-            e = dialogue.respond_with_model(
-                d["text"],
-                events,
-                self.ranker,
-                self.client if d.get("online") is True else None,
-            )
+            # Foreign reminders remain visible in details, never as answer context.
+            events = [
+                dict(row, text="")
+                if row["kind"] == "remind" and row["origin"]["item"] != item
+                else row
+                for row in events
+            ]
+            if "through" in d:
+                from .evidence import Answer
+
+                require(type(d["through"]) is int and 1 <= d["through"] <= rev)
+                e = Answer(events, d["through"]).answer(d["text"])
+                require(e, "这个问题还没有可核对的依据。")
+            else:
+                e = dialogue.respond_with_model(
+                    d["text"],
+                    events,
+                    self.ranker,
+                    self.client if d.get("online") is True else None,
+                )
             with self.transaction() as db:
                 verify(db)
+                if e.get("asOf") and e["asOf"] != str(today()):
+                    raise Conflict("日期已变化，请重新核对。")
                 if not rev:
                     title = (
                         d["text"].strip().splitlines()[0].strip("。！")[:22] or "新事项"
@@ -320,6 +463,8 @@ class Store:
         if d.get("action") == "trial":
             require(d == {"action": "trial"})
             return self.trial()
+        if d.get("action") == "run":
+            return self.run(d)
         if d.get("action") == "say":
             return self.converse(d)
         if d.get("action") == "mode":
@@ -353,7 +498,7 @@ class Store:
                 return item
             item = d.get("item")
             events = self.history(db, item)
-            state = snapshot(events)
+            state = self.state(db, item, events)
             if type(d.get("rev")) is not int or d["rev"] != state["rev"]:
                 raise Conflict("事项已更新，本次操作没有执行。请刷新后核对。")
             if d.get("action") not in memory.ACTIONS:
@@ -373,9 +518,23 @@ class Store:
                 source = d.get("sourceItem", item)
                 history = events if source == item else self.history(db, source)
                 event = memory.handle(d, events, source, history)
+                if (
+                    event.get("private")
+                    and not event.get("replaces")
+                    and any(
+                        e["kind"] == "fragment"
+                        and e.get("private")
+                        and e["text"] == event["text"]
+                        and e.get("amendment") == event.get("amendment")
+                        and e["id"] not in memory.exclusions(events)
+                        and not any(n.get("replaces") == e["id"] for n in events)
+                        for e in events
+                    )
+                ):
+                    return item
                 if read_only:
                     return event
             else:
                 event = transition(events, state, d)
-            self.append(db, item, state["rev"] + 1, event)
+            self.record(db, item, events, state, event)
             return item

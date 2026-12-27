@@ -4,6 +4,7 @@ import re
 import unicodedata
 
 from .model import RECORDS, SHAREABLE
+from .sources import invalidated, restrictions
 from .validation import Conflict, require, value
 
 SEARCHABLE = (*RECORDS, "fragment", "confirm", "feedback", "dismiss", "reject")
@@ -36,6 +37,9 @@ def exclusions(events):
             hidden.add(e["target"])
         elif e["kind"] == "restore":
             hidden.discard(e["target"])
+    for e in events:
+        if hidden.intersection(e.get("depends", [])):
+            hidden.add(e["id"])
     return hidden
 
 
@@ -122,6 +126,7 @@ def reminders(events, item, history):
             or (x["kind"] == "exclude" and x["target"] == ref["id"])
             for x in cache[other][ref["rev"] :]
         )
+        outdated = outdated or invalidated(cache[other], ref["id"])
         result.append({"id": e["id"], "outdated": outdated})
     return result
 
@@ -141,6 +146,27 @@ def handle(d, events, source, history):
             "reason": value(d, "reason", 1200, False),
             "scope": value(d, "scope", 100, False),
         }
+        if d.get("document") is True:
+            result.update(private=True, source="本机资料")
+            if "amends" in d:
+                i = d["amends"]
+                lines = d.get("lines")
+                require(
+                    type(i) is int
+                    and 1 <= i <= len(events)
+                    and i not in hidden
+                    and events[i - 1]["kind"] == "fragment"
+                )
+                require(
+                    isinstance(lines, list)
+                    and lines
+                    and all(
+                        type(j) is int
+                        and 1 <= j <= len(events[i - 1]["text"].split("\n"))
+                        for j in lines
+                    )
+                )
+                result["amendment"] = {"id": i, "lines": lines}
         if target is not None:
             require(
                 type(target) is int
@@ -152,6 +178,12 @@ def handle(d, events, source, history):
             )
             require(result["reason"], "请说明更正原因")
             result["replaces"] = target
+            if events[target - 1].get("private"):
+                result["private"] = True
+        if hidden:
+            result["blocks"] = restrictions(
+                events + [dict(result, id=len(events) + 1)], hidden
+            )
         return result
 
     if action == "recall":
@@ -168,6 +200,14 @@ def handle(d, events, source, history):
         }
         found = []
         for row in rows.values():
+            if (
+                mode == "guide"
+                and row["kind"] == "fragment"
+                and invalidated(history, row["id"])
+            ):
+                continue
+            if not local and history[row["id"] - 1].get("private"):
+                continue
             row["judgment"] = reviewed.get(row["id"])
             if mode == "guide" and (
                 not row["eligible"] or row["judgment"] == "unsuitable"
@@ -201,8 +241,11 @@ def handle(d, events, source, history):
             current["kind"] in SEARCHABLE
             and (target in hidden) == (action == "restore")
         )
+        remaining = hidden ^ {target}
+        blocks = restrictions(events, remaining)
         return {
             "kind": action,
+            "blocks": blocks,
             "target": target,
             "text": "恢复这条记录的召回"
             if action == "restore"
@@ -214,6 +257,9 @@ def handle(d, events, source, history):
     require(
         target not in hidden and history[target - 1]["kind"] in SEARCHABLE, "来源不可用"
     )
+    require(local or not history[target - 1].get("private"), "来源不可用")
+    if not local:
+        hidden.update(e["id"] for e in history if e.get("private"))
     if action == "past":
         # Only today's privacy exclusions are retroactive. No future edge or label.
         rows = project(history[:target], hidden)

@@ -24,7 +24,24 @@ async function start(port = 0) {
             "import os,runpy,sys; os.environ['PATH']=sys.argv[-1]; runpy.run_module('zhixing',run_name='__main__',alter_sys=True)",
             "--codex",
           ]
-        : ["-m", "zhixing"]),
+        : process.argv.includes("--grounding")
+          ? [
+              "-c",
+              `
+import pathlib,runpy,subprocess,sys,time
+root=pathlib.Path(sys.argv[-1])
+class Gate(subprocess.Popen):
+    def communicate(self,*a,**kw):
+        if self.args[-1].endswith("worker.py") and (root/"hold").exists():
+            with (root/"workers").open("a") as f:print(self.pid,file=f)
+            end=time.monotonic()+12
+            while (root/"hold").exists() and time.monotonic()<end:time.sleep(.01)
+        return super().communicate(*a,**kw)
+subprocess.Popen=Gate
+runpy.run_module("zhixing",run_name="__main__",alter_sys=True)
+`,
+            ]
+          : ["-m", "zhixing"]),
       "--port",
       String(port),
       "--data",
@@ -51,6 +68,11 @@ async function run() {
   const context = await browser.newContext({
     viewport: { width: 1366, height: 900 },
   });
+  if (process.argv.includes("--grounding"))
+    return require("./browser-grounding.cjs")(context, url, dir, async () => {
+      await stop();
+      await start(url.port);
+    });
   if (receipts || process.argv.includes("--chat"))
     return require("./browser-chat.cjs")(context, url, dir, async () => {
       await stop();
