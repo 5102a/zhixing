@@ -2,17 +2,34 @@
 const { chromium } = require("playwright-core");
 const { spawn } = require("node:child_process");
 const { once } = require("node:events");
-const { mkdtempSync, rmSync } = require("node:fs");
+const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { tmpdir } = require("node:os");
 const assert = require("node:assert/strict");
 
 const dir = mkdtempSync(join(tmpdir(), "zhixing-test-"));
 let app, browser, url;
+const receipts = process.argv.includes("--receipts");
+if (receipts) {
+  // Only this deliberately broken test executable can be discovered.
+  writeFileSync(join(dir, "codex"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+}
 async function start(port = 0) {
   app = spawn(
     "python3",
-    ["-m", "zhixing", "--port", String(port), "--data", dir],
+    [
+      ...(receipts
+        ? [
+            "-c",
+            "import os,runpy,sys; os.environ['PATH']=sys.argv[-1]; runpy.run_module('zhixing',run_name='__main__',alter_sys=True)",
+            "--codex",
+          ]
+        : ["-m", "zhixing"]),
+      "--port",
+      String(port),
+      "--data",
+      dir,
+    ],
     { stdio: ["ignore", "pipe", "inherit"] },
   );
   const [line] = await Promise.race([
@@ -34,7 +51,7 @@ async function run() {
   const context = await browser.newContext({
     viewport: { width: 1366, height: 900 },
   });
-  if (process.argv.includes("--chat"))
+  if (receipts || process.argv.includes("--chat"))
     return require("./browser-chat.cjs")(context, url, dir, async () => {
       await stop();
       await start(url.port);

@@ -306,3 +306,46 @@
     display: none;
   }
 }
+
+.byline small {
+  font-size: 12px;
+  color: var(--muted);
+}
+.byline .received {
+  color: var(--green);
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+}
+.received::before {
+  content: "✓";
+}
+.triallink,
+.trial a {
+  font-size: 14px;
+  color: var(--green);
+  text-decoration: none;
+}
+.triallink {
+  display: block;
+  text-align: center;
+  padding: 14px 0 0;
+}
+#layout.trial {
+  grid-template-columns: minmax(0, 1fr);
+}
+.trial .thread {
+  justify-content: safe center;
+}
+.trial #result,
+.trial .writing {
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+}
+.trial .avatar {
+  margin: 0;
+}
+.trial .chathead a {
+  flex: none;
+}

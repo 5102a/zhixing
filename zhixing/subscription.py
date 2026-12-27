@@ -56,7 +56,10 @@ CONFIG = (
 
 
 class Unavailable(Exception):
-    pass
+    """Only a fixed stage code may leave the transport, never CLI output."""
+
+    def __init__(self, code="connection"):
+        self.code = code
 
 
 def check(condition):
@@ -105,6 +108,7 @@ class Session:
 
     def __init__(self, proc):
         self.proc = proc
+        self.stage = "startup"
 
     def read(self):
         line = self.proc.stdout.readline(2000000)
@@ -140,14 +144,17 @@ class Session:
             },
         )
         self.rpc(None, "initialized", {})
+        self.stage = "login"
         account = self.rpc(2, "account/read", {"refreshToken": False})["account"]
         check(account and account.get("type") == "chatgpt")
+        self.stage = "plan"
         usage = self.rpc(
             3,
             "account/rateLimits/read",
             {"supportsLunaReserve": False, "excludeResetCreditDetails": True},
         )
         check(allowed(account, usage))
+        self.stage = "isolation"
         startup = self.rpc(
             4,
             "thread/start",
@@ -170,6 +177,7 @@ class Session:
         )
         check(isolated(startup))
         tid = startup["thread"]["id"]
+        self.stage = "connection"
         turn = self.rpc(
             5,
             "turn/start",
@@ -201,6 +209,7 @@ class Session:
             if method == "turn/completed":
                 check(p["threadId"] == tid and p["turn"]["id"] == turn["id"])
                 check(p["turn"]["status"] == "completed" and answer)
+                self.stage = "format"
                 reply = json.loads(answer)
                 check(
                     set(reply) == set(SCHEMA["required"])
@@ -215,13 +224,16 @@ class Session:
 class Subscription:
     def __init__(self, directory, binary):
         self.off = Path(directory) / "offline.flag"
-        self.binary = str(binary)
+        self.binary = str(binary) if binary else None
+        self.cancelled = False
         self.lock = threading.Lock()
         self.pending = None
         self.status = "ready"
 
     def mode(self):
-        return "off" if self.off.exists() else self.status
+        if self.off.exists():
+            return "off"
+        return self.status if self.binary else "missing"
 
     def enable(self, enabled):
         require(type(enabled) is bool)
@@ -232,12 +244,13 @@ class Subscription:
             else:
                 self.off.touch(mode=0o600, exist_ok=True)
                 if self.pending:
+                    self.cancelled = True
                     self.pending.terminate()
         return self.mode()
 
     def ask(self, payload):
         if PRIVATE.search(json.dumps(payload, ensure_ascii=False)):
-            return None
+            raise Unavailable("privacy")
         with tempfile.TemporaryDirectory(prefix="zhixing-") as cwd:
             env = {
                 "HOME": str(Path.home()),
@@ -250,8 +263,13 @@ class Subscription:
             for config in CONFIG:
                 args += ["-c", config]
             with self.lock:
-                if self.off.exists() or self.pending:
-                    return None
+                if self.off.exists():
+                    raise Unavailable("off")
+                if not self.binary:
+                    raise Unavailable("missing")
+                if self.pending:
+                    raise Unavailable("busy")
+                self.cancelled = False
                 self.status = "unavailable"
                 try:
                     proc = subprocess.Popen(
@@ -264,15 +282,22 @@ class Subscription:
                         encoding="utf-8",
                     )
                 except OSError:
-                    return None
+                    raise Unavailable("startup") from None
                 self.pending = proc
-            timer = threading.Timer(32, proc.kill)
+            expired = threading.Event()
+
+            def expire():
+                expired.set()
+                proc.kill()
+
+            timer = threading.Timer(32, expire)
             timer.start()
+            session = Session(proc)
             try:
-                result = Session(proc).run(cwd, payload)
+                result = session.run(cwd, payload)
                 with self.lock:
-                    if self.off.exists():
-                        return None
+                    if self.cancelled or self.off.exists() or expired.is_set():
+                        raise Unavailable()
                     self.status = "connected"
                     return result
             except (
@@ -284,7 +309,11 @@ class Subscription:
                 OSError,
                 subprocess.SubprocessError,
             ):
-                return None
+                if self.cancelled or self.off.exists():
+                    raise Unavailable("off") from None
+                raise Unavailable(
+                    "timeout" if expired.is_set() else session.stage
+                ) from None
             finally:
                 timer.cancel()
                 proc.terminate()

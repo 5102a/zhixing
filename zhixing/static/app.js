@@ -654,7 +654,7 @@ function act(action, id) {
           ) +
           info(
             "数据边界",
-            "数据保存在本机，未加密，不会自动外发。请勿录入敏感信息。交接摘录不授予任何权限。",
+            "数据保存在本机，未加密。启用 Codex 时会发送当前输入和必要依据。请勿录入敏感信息。交接摘录不授予任何权限。",
           ),
       );
   }
@@ -689,4 +689,5 @@ setInterval(() => {
 window.addEventListener("focus", () => {
   if (data && !modal.open && !busy && !$("#chatinput")?.value) load(data.item);
 });
-load(localStorage.getItem("current") || "demo");
+if (new URLSearchParams(location.search).get("trial") === "codex") chat.trial();
+else load(localStorage.getItem("current") || "demo");

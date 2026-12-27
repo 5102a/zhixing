@@ -217,3 +217,102 @@ class Dialogue(unittest.TestCase):
         self.assertEqual(self.s.client.mode(), "unavailable")
         self.assertIsNone(nearest(Mock(side_effect=OSError), "test", ["a"]))
         self.assertIsNone(nearest(lambda *_: [float("nan")], "test", ["a"]))
+
+    def test_first_sentence_routes_and_provenance(self):
+        model = Mock()
+        model.mode.return_value = "ready"
+        self.s = Store(self.path, model)
+        for raw, intent, reply in (
+            ("你好！", "other", "你好，想聊些什么？"),
+            ("我想学木工", "other", "可以先做一个不用胶的书挡。"),
+            ("旧衣有哪些新用途？", "other", "可以剪成长条编织杯垫。"),
+            ("展演定在星期五，限六人", "decision", "展演定在周五，最多6人。"),
+        ):
+            self.new()
+            model.ask.return_value = {
+                "intent": intent,
+                "reply": reply,
+                "statement": "",
+                "reason": "",
+            }
+            e = self.say(raw, True)
+            self.assertEqual((e["via"], e["reply"]), ("codex", reply))
+            model.ask.assert_called_with({"当前一句": raw, "本事项依据": []})
+            self.assertNotIn("fallback", e)
+        model.ask.return_value.update(reply="展演改到周六。")
+        self.assertEqual(self.say("改到周日", True)["fallback"], "mismatch")
+        self.assertEqual(self.say("仅本机，安排在周四", True)["fallback"], "privacy")
+        self.assertEqual(self.say("暂停", True)["fallback"], "control")
+        self.say("暂停", True)
+        self.say("撤回", True)
+        self.assertEqual(model.ask.call_count, 5)
+        self.say("早上好", True)
+        model.ask.assert_called_with({"当前一句": "早上好", "本事项依据": []})
+        self.say("想换个地方", True)
+        self.assertNotIn("周四", str(model.ask.call_args))
+        self.s = Store(self.path)
+        self.assertEqual(self.state()["events"][0]["via"], "codex")
+        self.assertEqual(self.state()["events"][1]["fallback"], "mismatch")
+
+    def test_fixed_trial_never_touches_item_or_enables_client(self):
+        client = Subscription(self.root, "unavailable-in-tests")
+        self.s = Store(self.path, client)
+        self.say("我想收集叶子")
+        raw = self.s.connection()["sample"]
+        response = {
+            "reply": "留一张欢迎卡。",
+            "intent": "other",
+            "statement": "",
+            "reason": "",
+        }
+        with (
+            patch.object(client, "ask", return_value=response) as ask,
+            patch.object(self.s, "transaction", side_effect=AssertionError),
+        ):
+            with self.assertRaises(Invalid):
+                self.s.command({"action": "trial", "text": "别的输入"})
+            receipt = self.s.command({"action": "trial"})
+            self.assertEqual(
+                receipt, {"via": "codex", "utterance": raw, "reply": response["reply"]}
+            )
+            client.enable(False)
+            with self.assertRaises(Invalid):
+                self.s.command({"action": "trial"})
+            ask.assert_called_once_with({"当前一句": raw, "本事项依据": []})
+        self.assertTrue(client.off.exists())
+        self.assertEqual(self.state()["rev"], 1)
+        self.assertEqual(self.say("你好", True)["fallback"], "off")
+
+    def test_transport_failure_is_visible_without_error_details(self):
+        client = Subscription(self.root, None)
+        self.s = Store(self.path, client)
+        with patch("zhixing.subscription.subprocess.Popen") as popen:
+            self.assertEqual(self.say("你好", True)["fallback"], "missing")
+            popen.assert_not_called()
+            client.binary = "synthetic"
+            popen.side_effect = OSError("private detail")
+            e = self.say("明天怎么开始？", True)
+            self.assertEqual(e["fallback"], "startup")
+            self.assertNotIn("private detail", str(e))
+        with patch.object(client, "ask", side_effect=TimeoutError):
+            self.assertEqual(self.say("你好", True)["fallback"], "timeout")
+
+    def test_no_turn_before_isolation(self):
+        from zhixing.subscription import Session, Unavailable
+
+        session = Session(None)
+        account = {"account": {"type": "chatgpt", "planType": "plus"}}
+        usage = {
+            "ordinaryUsageAllowed": True,
+            "rateLimits": {"primary": {"usedPercent": 1}},
+        }
+        for responses, stage in [
+            ([{}, None, {"account": None}], "login"),
+            ([{}, None, account, {}], "plan"),
+            ([{}, None, account, usage, {}], "isolation"),
+        ]:
+            session.rpc = Mock(side_effect=responses)
+            with self.assertRaises(Unavailable):
+                session.run(".", {"当前一句": "你好"})
+            self.assertEqual(session.stage, stage)
+            self.assertNotIn("turn/start", str(session.rpc.call_args_list))

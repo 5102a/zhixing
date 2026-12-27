@@ -38,13 +38,31 @@ const chat = (() => {
     $("#send").disabled = sending || !field.value.trim();
   }
   const body = (text) => `<p class="saytext">${esc(text)}</p>`;
+  function receipt(e) {
+    if (e.via === "codex")
+      return '<small class="received">Codex 已回复</small>';
+    const why = {
+      privacy: "为保护隐私，未发送",
+      control: "操作指令留在本机",
+      clarify: "先核对具体安排，未发送",
+      evidence: "相关原文留在本机",
+      off: "Codex 已关闭",
+      missing: "找不到 Codex 客户端",
+      busy: "Codex 正忙",
+      startup: "Codex 未能启动",
+      login: "未能确认 ChatGPT 登录",
+      plan: "未能确认可用的订阅额度",
+      isolation: "未能确认工具已关闭，未发送",
+      connection: "没收到 Codex 的完整回复",
+      timeout: "等待 Codex 回复超时",
+      format: "Codex 的回复格式有误",
+      guard: "Codex 已返回，内容未通过安全检查",
+      mismatch: "Codex 已返回，未能核对安排",
+    }[e.fallback];
+    return "<small>本机回答" + (why ? " · " + esc(why) : "") + "</small>";
+  }
   function message(e) {
-    const badge =
-      e.via === "codex"
-        ? "<small>Codex</small>"
-        : enabled()
-          ? "<small>本机回答</small>"
-          : "";
+    const badge = receipt(e);
     const refs = [
       ...new Set([
         ...(e.refs || []),
@@ -68,9 +86,10 @@ const chat = (() => {
     return {
       off: "仅本机",
       local: "仅本机",
-      ready: "Codex · 待连接",
-      connected: "Codex",
-      unavailable: "本机回复 · 连接未成功",
+      missing: "仅本机 · 未找到 Codex",
+      ready: "Codex 已开启 · 发送时连接",
+      connected: "Codex 已开启 · 发送时连接",
+      unavailable: "Codex 已开启 · 上次未接通",
     }[data.mode];
   }
   function sidebar() {
@@ -175,10 +194,15 @@ const chat = (() => {
           ? ""
           : info(
               "Codex · 现有订阅",
-              "每次只发送当前这句话和本事项至多三条必要依据。不会给它电脑操作权限。连接失败时由本机回答。关闭后不再发送，已发送的内容无法撤回。",
+              data.mode === "missing"
+                ? "找不到本机的官方 Codex 客户端。请确认已安装后重启知行。"
+                : "发送时才连接。只发当前一句和本事项至多三条必要依据，不给电脑操作权。看每条回复下方就知道谁回答了。关闭后不再发送，已发内容无法撤回。",
             ) +
             (enabled()
-              ? btn("chat-off", "切到仅本机", "shield", "primary wide")
+              ? btn("chat-off", "切到仅本机", "shield", "primary wide") +
+                (data.mode === "missing"
+                  ? ""
+                  : '<a class="triallink" href="/?trial=codex" target="_blank" rel="noopener noreferrer">用虚构问题试一下</a>')
               : btn("chat-on", "启用 Codex", "", "primary wide"))),
     );
   }
@@ -301,5 +325,36 @@ const chat = (() => {
   function reset() {
     creating = false;
   }
-  return { handle, render, reset };
+  async function trial() {
+    document.title = "试用 Codex · 知行";
+    $("#layout").classList.add("trial");
+    $("#rail").remove();
+    try {
+      const { mode, sample } = await request("/api/connection");
+      const available = ["ready", "connected", "unavailable"].includes(mode);
+      $("#main").innerHTML = `<div class="conversation">
+        <header class="chathead"><div class="chattitle">${logo}<strong>知行 · 试用 Codex</strong><small>虚构示例</small></div>
+        <a href="/">回到对话</a></header>
+        <div id="flow"><div class="thread">
+        <div class="mine">${body(sample)}</div>
+        <div id="result">${available ? '<button id="try" class="primary">发送这句试试</button>' : "当前仅用本机，未发送。"}</div>
+        </div></div>
+        <div class="dock"><div class="writing">只用这句虚构问题测试现有订阅，不读取或保存事项。</div></div>
+      </div>`;
+      if (!available) return;
+      $("#try").onclick = async () => {
+        $(".thread").innerHTML =
+          `<div class="mine">${body(sample)}</div><div class="theirs">${logo}<p>正在连接 Codex…</p></div>`;
+        try {
+          const { value } = await request("/api/command", { action: "trial" });
+          $(".thread").innerHTML = message(value);
+        } catch {
+          $(".thread").textContent = "没有收到试用结果。请检查对话方式后再试。";
+        }
+      };
+    } catch {
+      $("#main").textContent = "暂时无法检查，请刷新再试。";
+    }
+  }
+  return { handle, render, reset, trial };
 })();

@@ -17,6 +17,7 @@ from .validation import Conflict, Invalid, require, value
 from .worker import CAPABILITIES
 
 TTL = 600
+TRIAL = "想办一场旧物交换会，怎么让第一次来的人也能轻松参与？给我一个简单的点子。"
 
 
 def encode(data):
@@ -252,6 +253,24 @@ class Store:
                 **snapshot(events),
             )
 
+    def connection(self):
+        # This endpoint never opens an item, checks an account or starts the CLI.
+        return {"mode": self.client.mode() if self.client else "local", "sample": TRIAL}
+
+    def trial(self):
+        # A single fixed, public question. No item, history, or database access.
+        with self.chat_lock:
+            require(
+                self.client and self.client.mode() not in ("off", "missing"),
+                "请先确认对话方式。",
+            )
+            reply = dialogue.respond_with_model(TRIAL, [], self.ranker, self.client)
+            return {
+                key: reply[key]
+                for key in ("utterance", "reply", "via", "fallback")
+                if key in reply
+            }
+
     def converse(self, d):
         item = value(d, "item", 36)
         value(d, "text", 1200)
@@ -298,6 +317,9 @@ class Store:
 
     def command(self, d):
         require(isinstance(d, dict))
+        if d.get("action") == "trial":
+            require(d == {"action": "trial"})
+            return self.trial()
         if d.get("action") == "say":
             return self.converse(d)
         if d.get("action") == "mode":

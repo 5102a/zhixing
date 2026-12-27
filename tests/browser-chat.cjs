@@ -42,6 +42,49 @@ module.exports = async (context, url, dir, restart) => {
   };
   await p.goto(url.href);
   await field.waitFor();
+  if (process.argv.includes("--receipts")) {
+    const status = () => p.locator("#chatmode").innerText();
+    const byline = () => p.locator(".exchange .byline").last().innerText();
+    assert.match(await status(), /Codex 已开启.*发送时连接/);
+    await click("新事项");
+    await say("想一起学画画，怎么开始？");
+    assert.match(await byline(), /本机回答.*未能启动/);
+    assert.match(await status(), /上次未接通/);
+    await say("仅本机，定在周三");
+    assert.match(await byline(), /隐私.*未发送/);
+    await click("对话方式");
+    const preview = context.waitForEvent("page");
+    const paths = [];
+    context.on("request", (r) => {
+      if (r.url().includes("/api/")) paths.push(new URL(r.url()).pathname);
+    });
+    await p.locator(".triallink").click();
+    const sample = await preview;
+    await sample.locator("#try").click();
+    assert.match(await sample.locator(".byline").innerText(), /未能启动/);
+    assert.deepEqual(paths, ["/api/connection", "/api/command"]);
+    await sample.close();
+    await click("切到仅本机");
+    await p.getByText("仅本机", { exact: true }).first().waitFor();
+    await restart();
+    await p.reload();
+    await field.waitFor();
+    assert.equal(await status(), "仅本机");
+    await say("这是一句问候");
+    assert.equal(await byline(), "本机回答");
+    await p.setViewportSize({ width: 320, height: 700 });
+    await click("对话方式");
+    await click("启用 Codex");
+    await p.locator("#chatmode").filter({ hasText: "发送时连接" }).waitFor();
+    await say("早上好");
+    assert.match(await byline(), /本机回答.*未能启动/);
+    await shot(320, 700);
+    assert.deepEqual(errors, []);
+    console.log(
+      "PASS · isolated CLI failure, private input, trial without item, opt-out restart and narrow screen",
+    );
+    return;
+  }
   assert.equal(await p.locator(".tabs").count(), 0);
   assert.match(await p.locator(".chattitle").innerText(), /虚构示例/);
   assert.match(await say("当初为什么那样定？"), /周六.*空房/);

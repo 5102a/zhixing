@@ -60,6 +60,8 @@ class Handler(BaseHTTPRequestHandler):
             if path in ASSETS:
                 name, mime = ASSETS[path]
                 return self.reply(200, (STATIC / name).read_bytes(), mime)
+            if path == "/api/connection":
+                return self.reply(200, store.connection())
             if path.startswith("/api/item/"):
                 return self.reply(200, store.read(path.removeprefix("/api/item/")))
         elif path == "/api/command":
@@ -108,7 +110,7 @@ if __name__ == "__main__":
     os.umask(0o077)
     args.data.mkdir(parents=True, exist_ok=True)
     cli = shutil.which("codex") if args.codex else None
-    client = Subscription(args.data, cli) if cli else None
+    client = Subscription(args.data, cli) if args.codex else None
     with server(args.data / "items.sqlite3", args.port, client) as http:
         print(f"知行 · http://127.0.0.1:{http.server_port}/", flush=True)
         http.serve_forever()

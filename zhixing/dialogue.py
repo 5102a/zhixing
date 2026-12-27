@@ -9,6 +9,12 @@ import re
 from .language import nearest
 from .memory import exclusions, match, normalize, project
 from .model import snapshot
+from .subscription import PRIVATE, Unavailable
+
+LOCAL_ONLY = re.compile(
+    r"仅离线|仅本机|只在本机|只在本地|不要联网|关闭联网|别联网|不要发给|授权|授予权限|同意执行|批准执行|关闭.*Codex",
+    re.IGNORECASE,
+)
 
 DAY = r"(?:大后天|明天|后天|今天|(?:本|这|下下|下|上)?(?:周|星期|礼拜)[一二三四五六日天]|(?:\d{1,2}月)?\d{1,2}[号日])"
 CLOCK = r"(?:(?:早上|上午|中午|下午|傍晚|晚上|凌晨)?(?:[零〇一二两三四五六七八九十\d]{1,3}(?:点|时)(?:半|一刻|[一二三四五六七八九十\d]+分)?|\d{1,2}[:：]\d\d))"
@@ -268,7 +274,7 @@ def respond(raw, events, ranker=None):
         s,
     ):
         if state.get("paused"):
-            return say("这件事还停着。")
+            return say("这件事还停着。", control=True)
         return say("先停在这里，不会继续执行。", kind="pause", text="暂停事项")
     if re.fullmatch(
         r"(?:请|先|帮我)?(?:撤回|撤销|取消)(?:刚才的|上次的|这次的|所有)?(?:授权|委托|批准|执行)?",
@@ -282,7 +288,7 @@ def respond(raw, events, ranker=None):
                 text="撤回授权",
                 target=grant["id"],
             )
-        return say("现在没有待执行的授权。")
+        return say("现在没有待执行的授权。", control=True)
     if re.fullmatch(r"(?:恢复事项|恢复执行|解除暂停|继续这件事)", s) and state.get(
         "paused"
     ):
@@ -294,7 +300,8 @@ def respond(raw, events, ranker=None):
         return say(
             "我在。想聊件什么事？"
             if s in ("你好", "嗨", "在吗", "在吗？", "哈喽")
-            else "好，随时接着聊。"
+            else "好，随时接着聊。",
+            greeting=True,
         )
     if re.search(ASK + "|" + RESUME, s) or re.fullmatch(
         r"(?:现在|目前|当前)的?(?:安排|决定|进展)", s
@@ -427,44 +434,71 @@ def respond(raw, events, ranker=None):
     return say("我没有改动安排。可以直接说想定下什么，或问我上次怎么定的。")
 
 
+def slots(pattern, text):
+    """Normalize common equivalent spellings while keeping explicit conditions."""
+
+    def canonical(value):
+        value = (
+            value.replace("星期", "周").replace("礼拜", "周").replace("周天", "周日")
+        )
+        value = re.sub("^(?:限|最多|不超过)", "最多", value)
+        return re.sub(
+            r"(?<![零一二两三四五六七八九十百千万])([零一二两三四五六七八九])(?![零一二两三四五六七八九十百千万])",
+            lambda m: str("零一二三四五六七八九".index(m[1].replace("两", "二"))),
+            value,
+        )
+
+    return {canonical(x) for x in re.findall(pattern, text)}
+
+
 def respond_with_model(raw, events, ranker=None, client=None):
     """Only literal user language may become a decision. Model output is data."""
-    from .subscription import PRIVATE
-
-    online = client is not None and client.mode() != "off"
+    mode = client.mode() if client is not None else "local"
+    online = mode not in ("local", "off", "missing")
     draft = respond(raw, events, None if online else ranker)
     draft["via"] = "local"
+    greeting = draft.pop("greeting", False)
+    control = draft.pop("control", False)
+
+    def local(code):
+        return dict(draft, fallback=code)
+
+    if not online:
+        return local(mode)
     if (
-        not online
+        control
         or draft["kind"] in ("pause", "revoke", "resume")
-        or draft.get("pending")
-        or draft.get("clarify")
-    ):
-        return draft
-    if (
-        (draft["kind"] == "decision" and len(draft["refs"]) > 1)
         or re.search(EXTERNAL, raw)
-        or PRIVATE.search(raw)
-        or re.search(
-            r"仅离线|仅本机|不要联网|关闭联网|别联网|不要发给|授权|授予权限|同意执行|批准执行|关闭.*Codex",
-            raw,
-            re.IGNORECASE,
-        )
     ):
-        return draft
+        return local("control")
+    if PRIVATE.search(raw) or LOCAL_ONLY.search(raw):
+        return local("privacy")
+    if (
+        draft.get("pending")
+        or draft.get("clarify")
+        or (draft["kind"] == "decision" and len(draft["refs"]) > 1)
+    ):
+        return local("clarify")
     visible = view(events)
     explicit = draft["refs"]
     selected = []
     if explicit:
         selected = [events[i - 1] for i in explicit if i not in exclusions(events)]
-    elif not re.fullmatch(r"(?:谢谢|好|你好|嗨|收到|晚安)[。！! ]*", raw):
+    elif not greeting:
         selected = [e for e in visible if e["kind"] in ("goal", "decision")][-3:]
     evidence = []
     for e in selected[:3]:
         if e["kind"] not in ("decision", "goal", "fact"):
             continue
         reason = e.get("reason", "")
-        if PRIVATE.search(e["text"] + reason + e.get("scope", "")):
+        source = " ".join(
+            (e["text"], reason, e.get("scope", ""), e.get("utterance", ""))
+        )
+        if (
+            e.get("fallback") == "privacy"
+            or PRIVATE.search(source)
+            or LOCAL_ONLY.search(source)
+        ):
             continue
         evidence.append(
             {
@@ -475,20 +509,24 @@ def respond_with_model(raw, events, ranker=None, client=None):
                 "past": any(x.get("replaces") == e["id"] for x in events),
             }
         )
-    if explicit and not evidence:
-        return draft
+    if explicit and len(evidence) != len(explicit):
+        return local("evidence")
     try:
         result = client.ask({"当前一句": raw, "本事项依据": evidence})
-    except (OSError, TimeoutError):
-        return draft
+    except Unavailable as exc:
+        return local(exc.code)
+    except TimeoutError:
+        return local("timeout")
+    except OSError:
+        return local("connection")
     if not result:
-        return draft
+        return local("connection")
     answer = result["reply"]
     if re.search(
         r"(?:已|帮你|替你|马上|正在).{0,8}(?:执行|授权|发布|发送|预订|订好|付款|操作|转发|删除|联网|通知|上传)",
         answer,
     ) or PRIVATE.search(answer):
-        return draft
+        return local("guard")
     claim = result["statement"].strip()
     why = result["reason"].strip()
     if (
@@ -505,29 +543,22 @@ def respond_with_model(raw, events, ranker=None, client=None):
         # Never promote an inferred intention. Require a first-person commitment
         # in the original and an exact extract, independent of the proposed reply.
         draft.update(kind="decision", text=claim, reason=why, scope="本事项")
-    if (
-        draft["kind"] == "decision"
-        and draft.get("replaces")
-        and draft.get("refs")
-        and any(events[i - 1]["kind"] == "turn" for i in draft["refs"])
-    ):
-        return draft
     if draft["kind"] == "turn" and result["intent"] != "other":
-        return draft
+        return local("mismatch")
     if draft["kind"] == "decision" and result["intent"] == "other":
-        return draft
+        return local("mismatch")
     if (
         draft["kind"] == "turn"
         and re.search(HEDGE, raw)
         and re.search(r"(?:已定|决定了|你决定|已改|那就按)", answer)
     ):
-        return draft
+        return local("mismatch")
     if draft["kind"] == "decision":
         # A fluent answer must not contradict a changed date, time or count.
         for slot in SLOTS:
-            actual = set(re.findall(slot, draft["text"]))
-            stated = set(re.findall(slot, answer))
-            if actual and stated and not actual.intersection(stated):
-                return draft
+            actual = slots(slot, draft["text"])
+            stated = slots(slot, answer)
+            if actual and stated and not stated.issubset(actual):
+                return local("mismatch")
     draft.update(reply=answer, via="codex")
     return draft
